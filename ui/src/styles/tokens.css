@@ -1,0 +1,39 @@
+/* HUD palette and shapes. One place: Quasar brand vars mirror these. */
+:root {
+  --void: #05080c;
+  --panel: #0a1218cc;
+  --cyan: #3de7ff;
+  --cyan-dim: #1a6a78;
+  --amber: #ffb020;
+  --fault: #ff3d6e;
+  --think: #c77dff;
+  --speak: #7dffb0;
+  --rec: #ff2d55;
+  --text: #c8e8ef;
+  --muted: #6a8a94;
+  --line: #12303a;
+  --well: #061018;
+  --clip: 12px;
+  --font-display: "Orbitron", sans-serif;
+  --font-mono: "Share Tech Mono", ui-monospace, monospace;
+  --chamfer-sm: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+  --chamfer-md: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+  --chamfer-lg: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+}
+
+/* Window hidden: freeze every animation (the shell also destroys hidden windows). */
+html[data-hidden] *,
+html[data-hidden] *::before,
+html[data-hidden] *::after {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

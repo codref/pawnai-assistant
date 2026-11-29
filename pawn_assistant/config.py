@@ -21,6 +21,9 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8787
     log_level: str = "INFO"
+    # Extra browser origins allowed on /ws and state-changing routes (loopback
+    # origins on ``port`` are always allowed), e.g. "http://192.168.1.20:8787".
+    allowed_origins: list = field(default_factory=list)
     device: Optional[int | str] = None
     sample_rate: int = 16_000
     channels: int = 1
@@ -77,6 +80,8 @@ class Settings:
     software_gain_db: float = 0.0
     gain_control: str = "Capture"
     meter_hz: float = 20.0
+    # Meter rate for clients that did not ask for "fast" while PAWN is IDLE.
+    idle_meter_hz: float = 2.0
     beep_freq_hz: float = 880.0
     beep_duration_ms: int = 120
     beep_volume: float = 0.25
@@ -190,79 +195,86 @@ def _dig(data: Mapping[str, Any], *keys: str, default: Any = None) -> Any:
     return cur
 
 
+# (section, key) in the YAML → Settings field. Also used by the settings UI to apply
+# edits live (configui/assistant.py).
+YAML_KEYS: dict[tuple[str, str], str] = {
+    ("server", "host"): "host",
+    ("server", "port"): "port",
+    ("server", "log_level"): "log_level",
+    ("audio", "device"): "device",
+    ("audio", "sample_rate"): "sample_rate",
+    ("audio", "channels"): "channels",
+    ("audio", "frame_samples"): "frame_samples",
+    ("audio", "gain_percent"): "input_gain_percent",
+    ("audio", "software_gain_db"): "software_gain_db",
+    ("audio", "gain_control"): "gain_control",
+    ("wake", "model"): "wake_model",
+    ("wake", "threshold"): "wake_threshold",
+    ("wake", "stir_threshold"): "stir_threshold",
+    ("wake", "beep_mute_ms"): "beep_mute_ms",
+    ("wake", "debounce_ms"): "wake_debounce_ms",
+    ("wake", "harvest"): "wake_harvest",
+    ("wake", "harvest_max"): "wake_harvest_max",
+    ("wake", "auto_update"): "wake_auto_update",
+    ("vad", "threshold"): "vad_threshold",
+    ("vad", "energy_speech_db"): "energy_speech_db",
+    ("vad", "silence_end_ms"): "silence_end_ms",
+    ("vad", "max_utterance_ms"): "max_utterance_ms",
+    ("vad", "speech_wait_ms"): "speech_wait_ms",
+    ("vad", "speech_start_ms"): "speech_start_ms",
+    ("vad", "min_speech_ms"): "min_speech_ms",
+    ("vad", "post_wake_arm_ms"): "post_wake_arm_ms",
+    ("vad", "head_trim_ms"): "head_trim_ms",
+    ("asr", "model"): "whisper_model",
+    ("asr", "compute_type"): "whisper_compute_type",
+    ("asr", "language"): "asr_language",
+    ("asr", "idle_unload_s"): "whisper_idle_unload_s",
+    ("asr", "initial_prompt"): "asr_initial_prompt",
+    ("asr", "vad_filter"): "asr_vad_filter",
+    ("asr", "engine"): "asr_engine",
+    ("asr", "streaming"): "asr_streaming",
+    ("beep", "freq_hz"): "beep_freq_hz",
+    ("beep", "duration_ms"): "beep_duration_ms",
+    ("beep", "volume"): "beep_volume",
+    ("server", "allowed_origins"): "allowed_origins",
+    ("hud", "meter_hz"): "meter_hz",
+    ("hud", "idle_meter_hz"): "idle_meter_hz",
+    ("debug", "audio_dir"): "debug_audio_dir",
+    ("debug", "preroll_s"): "debug_preroll_s",
+    ("debug", "wake_score_dump"): "debug_wake_score_dump",
+    ("intent", "enabled"): "intent_enabled",
+    ("intent", "model"): "intent_model",
+    ("intent", "threads"): "intent_threads",
+    ("intent", "idle_unload_s"): "intent_idle_unload_s",
+    ("intent", "fastpath_ratio"): "intent_fastpath_ratio",
+    ("intent", "reply_language"): "reply_language",
+    ("tts", "enabled"): "tts_enabled",
+    ("tts", "voice"): "tts_voice",
+    ("tts", "length_scale"): "tts_length_scale",
+    ("tts", "volume"): "tts_volume",
+    ("tts", "speaker_id"): "tts_speaker_id",
+    ("tts", "idle_unload_s"): "tts_idle_unload_s",
+    ("phrase", "enabled"): "phrase_enabled",
+    ("phrase", "persona"): "phrase_persona",
+    ("phrase", "temperature"): "phrase_temperature",
+    ("phrase", "top_p"): "phrase_top_p",
+    ("phrase", "max_tokens"): "phrase_max_tokens",
+    ("phrase", "max_sentences"): "phrase_max_sentences",
+    ("phrase", "first_sentence_timeout_s"): "phrase_first_sentence_timeout_s",
+    ("phrase", "intents"): "phrase_intents",
+    ("barge_in", "enabled"): "barge_in_enabled",
+    ("barge_in", "threshold"): "barge_in_threshold",
+    ("barge_in", "frames"): "barge_in_frames",
+    ("barge_in", "arm_ms"): "barge_in_arm_ms",
+    ("barge_in", "require_aec"): "barge_in_require_aec",
+}
+
+
 def _flatten_yaml(data: Mapping[str, Any]) -> dict[str, Any]:
     """Map nested YAML sections onto Settings field names."""
     out: dict[str, Any] = {}
 
-    mapping = {
-        ("server", "host"): "host",
-        ("server", "port"): "port",
-        ("server", "log_level"): "log_level",
-        ("audio", "device"): "device",
-        ("audio", "sample_rate"): "sample_rate",
-        ("audio", "channels"): "channels",
-        ("audio", "frame_samples"): "frame_samples",
-        ("audio", "gain_percent"): "input_gain_percent",
-        ("audio", "software_gain_db"): "software_gain_db",
-        ("audio", "gain_control"): "gain_control",
-        ("wake", "model"): "wake_model",
-        ("wake", "threshold"): "wake_threshold",
-        ("wake", "stir_threshold"): "stir_threshold",
-        ("wake", "beep_mute_ms"): "beep_mute_ms",
-        ("wake", "debounce_ms"): "wake_debounce_ms",
-        ("wake", "harvest"): "wake_harvest",
-        ("wake", "harvest_max"): "wake_harvest_max",
-        ("wake", "auto_update"): "wake_auto_update",
-        ("vad", "threshold"): "vad_threshold",
-        ("vad", "energy_speech_db"): "energy_speech_db",
-        ("vad", "silence_end_ms"): "silence_end_ms",
-        ("vad", "max_utterance_ms"): "max_utterance_ms",
-        ("vad", "speech_wait_ms"): "speech_wait_ms",
-        ("vad", "speech_start_ms"): "speech_start_ms",
-        ("vad", "min_speech_ms"): "min_speech_ms",
-        ("vad", "post_wake_arm_ms"): "post_wake_arm_ms",
-        ("vad", "head_trim_ms"): "head_trim_ms",
-        ("asr", "model"): "whisper_model",
-        ("asr", "compute_type"): "whisper_compute_type",
-        ("asr", "language"): "asr_language",
-        ("asr", "idle_unload_s"): "whisper_idle_unload_s",
-        ("asr", "initial_prompt"): "asr_initial_prompt",
-        ("asr", "vad_filter"): "asr_vad_filter",
-        ("asr", "engine"): "asr_engine",
-        ("asr", "streaming"): "asr_streaming",
-        ("beep", "freq_hz"): "beep_freq_hz",
-        ("beep", "duration_ms"): "beep_duration_ms",
-        ("beep", "volume"): "beep_volume",
-        ("hud", "meter_hz"): "meter_hz",
-        ("debug", "audio_dir"): "debug_audio_dir",
-        ("debug", "preroll_s"): "debug_preroll_s",
-        ("debug", "wake_score_dump"): "debug_wake_score_dump",
-        ("intent", "enabled"): "intent_enabled",
-        ("intent", "model"): "intent_model",
-        ("intent", "threads"): "intent_threads",
-        ("intent", "idle_unload_s"): "intent_idle_unload_s",
-        ("intent", "fastpath_ratio"): "intent_fastpath_ratio",
-        ("intent", "reply_language"): "reply_language",
-        ("tts", "enabled"): "tts_enabled",
-        ("tts", "voice"): "tts_voice",
-        ("tts", "length_scale"): "tts_length_scale",
-        ("tts", "volume"): "tts_volume",
-        ("tts", "speaker_id"): "tts_speaker_id",
-        ("tts", "idle_unload_s"): "tts_idle_unload_s",
-        ("phrase", "enabled"): "phrase_enabled",
-        ("phrase", "persona"): "phrase_persona",
-        ("phrase", "temperature"): "phrase_temperature",
-        ("phrase", "top_p"): "phrase_top_p",
-        ("phrase", "max_tokens"): "phrase_max_tokens",
-        ("phrase", "max_sentences"): "phrase_max_sentences",
-        ("phrase", "first_sentence_timeout_s"): "phrase_first_sentence_timeout_s",
-        ("phrase", "intents"): "phrase_intents",
-        ("barge_in", "enabled"): "barge_in_enabled",
-        ("barge_in", "threshold"): "barge_in_threshold",
-        ("barge_in", "frames"): "barge_in_frames",
-        ("barge_in", "arm_ms"): "barge_in_arm_ms",
-        ("barge_in", "require_aec"): "barge_in_require_aec",
-    }
+    mapping = YAML_KEYS
     for keys, field_name in mapping.items():
         if _dig(data, *keys, default=_MISSING) is not _MISSING:
             out[field_name] = _dig(data, *keys)

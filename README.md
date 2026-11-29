@@ -1,6 +1,6 @@
 # Pawn Assistant
 
-Always-listening wake loop for the PawnAI family: detect a stock wake phrase, beep, capture an utterance with Silero VAD, transcribe with faster-whisper `tiny` (int8), and show a cyberpunk HUD.
+Always-listening wake loop for the PawnAI family: detect a stock wake phrase, beep, capture an utterance with Silero VAD, transcribe with faster-whisper `tiny` (int8), and show a cyberpunk HUD (Vue 3 + Quasar, also as a Linux desktop app with tray).
 
 Point 2 adds local **command words**: the transcript goes through a fast phrase matcher, then (on a miss) a small in-process LLM (Qwen2.5-1.5B, llama.cpp) that outputs grammar-forced intent JSON; Python handlers answer and a local Piper voice speaks. "Parliamo" opens a spoken conversation with the pawn agent on pawn-server (see [pawn-server](#pawn-server) below). Recorder session control comes later — see [`draft/plan.md`](draft/plan.md), [`draft/01-wake-ui.md`](draft/01-wake-ui.md), [`draft/02-commands.md`](draft/02-commands.md).
 
@@ -15,6 +15,8 @@ Point 2 adds local **command words**: the transcript goes through a fast phrase 
 Target hardware: CPU laptop (i5 / 8 GB). Do not co-locate pyannote or a 4B Ollama model in this process.
 
 ## Install
+
+Shortcut: `make setup config models`, then `make up` (assistant + recorder from `../pawnai-recorder` + desktop shell; `make run` for the assistant alone) (`make help` lists every target; `make run DEVICE=3 PORT=8787 ARGS="…"` passes options through).
 
 ```bash
 cd pawnai-assistant
@@ -56,7 +58,7 @@ pawn-assistant ask --no-speak "metti radio 105"       # plays until Ctrl+C
 pawn-assistant say "Sono le 14 e 35."
 ```
 
-Commands are **plugins** (`pawn_assistant/commands/builtin/`: core, clock, timer, radio — or any installed package with a `pawn_assistant.commands` entry point). Toggle them live from the HUD (**MODULES** button or `M`); toggles persist in `~/.local/state/pawn-assistant/commands.json`, defaults come from `commands.disabled` in the YAML. Writing a command: [`draft/02-commands.md`](draft/02-commands.md).
+Commands are **plugins** (`pawn_assistant/commands/builtin/`: core, clock, timer, radio, pawn, recorder — or any installed package with a `pawn_assistant.commands` entry point). Toggle them live from the HUD (**MODULES** button or `M`); toggles persist in `~/.local/state/pawn-assistant/commands.json`, defaults come from `commands.disabled` in the YAML. Writing a command: [`draft/02-commands.md`](draft/02-commands.md).
 
 ### Web radio
 
@@ -144,10 +146,27 @@ pawn-assistant serve --device 0   # sounddevice index from list-devices
 
 ### HUD
 
-- **PAWN** presence (Phaser) reacts to state / wake score / level.
-- HTML debug dock: dBFS, wake sparkline, VAD, silence, Whisper resident flag, RSS, transcript log.
-- Window layer over the stage: commands open live windows (timer countdown, radio station card). Drag by the title bar, resize from the corner, minimize to the tray, `Esc` closes; positions are remembered per window kind. `M` opens the MODULES manager.
-- Reloading the tab reconnects the WebSocket; the mic and models stay in the Python process.
+Vue 3 + Quasar app in [`ui/`](ui/), built into `pawn_assistant/static/dist` and served by `serve` at `/` (`make ui`; `make run` builds it when the sources changed). Plan and measurements: [`draft/03-desktop-app.md`](draft/03-desktop-app.md).
+
+- **Presence orb** (SVG/CSS) reacts to state, wake score and level; completely still while `IDLE`, paused when the window is hidden.
+- **Telemetry** (`D`): dBFS, gain knob, wake sparkline, VAD, residency, RSS. Only while open does the HUD ask for the full-rate meter.
+- **Windows** over the stage: commands open live windows (timer, radio, pawn chat, keypad, recorder session). Drag by the title bar, resize from the corner, minimize to the tray, `Esc` closes; positions are remembered per window kind. `M` opens MODULES.
+- **Settings** (`S`, `/settings`): every key of this YAML and of the recorder's, grouped and validated, with a diff before writing. Writes keep comments and layout and leave a `.bak` (*Revert last save*). Fields marked LIVE apply at once; RESTART ones show a *Restart PAWN* button (the process re-executes itself).
+- **Recording**: REC button / chip in the mast, a red segmented ring around the orb (one segment per chunk: amber uploading, cyan uploaded, violet queued, thin magenta failed), the session window (notes, flush, stop) and log lines.
+- `P` pauses the wake word (not even scored while paused).
+- Develop with hot reload: `make run` in one terminal, `make ui-dev` in another, open `http://localhost:5173`.
+
+### Desktop app
+
+[`desktop/`](desktop/) is a thin Electron shell: tray icon (state colour, red dot while recording), start/stop recording, pause wake word, global hotkeys, notifications, a compact always-on-top **pill**, and closing the window frees it (the tray stays). It loads the HUD from `serve`, so UI and backend always match.
+
+```bash
+make desktop                 # needs `make run` (or the service) on 127.0.0.1:8787
+make install-services        # systemd --user units for the assistant + recorder (not enabled)
+make desktop-dist            # AppImage + pacman package in desktop/dist/
+```
+
+On Wayland, global hotkeys depend on the compositor; bind `pawn-desktop --toggle-recording` (or `--toggle-hud`, `--pause-wake`, `--pill`) there if they don't fire.
 
 ## Streaming ASR (Zipformer)
 
@@ -181,10 +200,16 @@ mic → openWakeWord → beep → Silero VAD → faster-whisper int8
                                               ↓
                                 handler → Piper → speaker
                 ↘
-            WS meter/events → browser HUD
+            WS meter/events → HUD (ui/) ← desktop shell (desktop/)
+                ↕ /api/recorder/*, SSE relay
+          pawnai-recorder serve (127.0.0.1:8765)
 ```
 
-WebSocket: `ws://127.0.0.1:8787/ws` — see `draft/01-wake-ui.md`.
+WebSocket: `ws://127.0.0.1:8787/ws`, protocol 2: the client sends `{"type":"subscribe","protocol":2,"meter":"slow"|"fast"}`; the schema is [`contracts/hud-protocol.schema.json`](contracts/hud-protocol.schema.json) (`make ui-types` regenerates it and the UI's TypeScript types). Only loopback origins (plus `server.allowed_origins`) may connect or change state.
+
+### Recorder
+
+The `recorder` command plugin follows `pawnai-recorder serve` (`commands.recorder.url` / `token`): "inizia a registrare", "ferma la registrazione", "aggiungi una nota …", "fai uno screenshot", "stai registrando?". The recorder must not open the same ALSA device the assistant holds: give it `pulse` (or a PipeWire source).
 
 ## pawn-server
 

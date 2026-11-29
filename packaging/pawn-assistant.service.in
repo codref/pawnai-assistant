@@ -1,0 +1,19 @@
+# Rendered by `make install-services` into ~/.config/systemd/user/.
+[Unit]
+Description=PAWN assistant (wake loop + HUD on 127.0.0.1)
+After=pipewire.service pipewire-pulse.service
+Wants=pipewire-pulse.service
+
+[Service]
+Type=simple
+# Relative paths in the config (wake model, debug dir) resolve from here.
+WorkingDirectory=@REPO@
+ExecStart=@REPO@/.venv/bin/pawn-assistant serve @CONFIG_FLAG@
+# Settings → Restart PAWN re-executes the process in place (same PID).
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

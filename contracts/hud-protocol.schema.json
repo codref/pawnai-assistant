@@ -1,0 +1,1062 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PawnHudProtocol",
+  "description": "Pawn Assistant HUD WebSocket protocol (/ws). Generated from pawn_assistant/server/protocol.py: pawn-assistant protocol-schema -o <file>.",
+  "x-protocol-version": 2,
+  "x-server-messages": [
+    "HelloMessage",
+    "MeterMessage",
+    "StatusMessage",
+    "MeterMessageV1",
+    "StateEvent",
+    "BeepEvent",
+    "PartialEvent",
+    "TranscriptEvent",
+    "IntentEvent",
+    "ReplyEvent",
+    "BargeInEvent",
+    "AecEvent",
+    "FaultEvent",
+    "GainMessage",
+    "UiMessage",
+    "CommandsMessage"
+  ],
+  "x-client-messages": [
+    "SubscribeMessage",
+    "SetGainMessage",
+    "SetCommandMessage",
+    "UiActionMessage"
+  ],
+  "$defs": {
+    "AecEvent": {
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "aec",
+          "default": "aec",
+          "title": "Name",
+          "type": "string"
+        },
+        "active": {
+          "title": "Active",
+          "type": "boolean"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "active",
+        "message"
+      ],
+      "title": "AecEvent",
+      "type": "object"
+    },
+    "BargeInEvent": {
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "barge_in",
+          "default": "barge_in",
+          "title": "Name",
+          "type": "string"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "score"
+      ],
+      "title": "BargeInEvent",
+      "type": "object"
+    },
+    "BeepEvent": {
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "beep",
+          "default": "beep",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name"
+      ],
+      "title": "BeepEvent",
+      "type": "object"
+    },
+    "CommandInfo": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "core": {
+          "title": "Core",
+          "type": "boolean"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "active": {
+          "title": "Active",
+          "type": "boolean"
+        },
+        "intents": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Intents",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "description",
+        "core",
+        "enabled",
+        "active",
+        "intents"
+      ],
+      "title": "CommandInfo",
+      "type": "object"
+    },
+    "CommandsMessage": {
+      "description": "Server → all clients after a toggle (also ``hello.commands``).",
+      "properties": {
+        "type": {
+          "const": "commands",
+          "default": "commands",
+          "title": "Type",
+          "type": "string"
+        },
+        "commands": {
+          "items": {
+            "$ref": "#/$defs/CommandInfo"
+          },
+          "title": "Commands",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "commands"
+      ],
+      "title": "CommandsMessage",
+      "type": "object"
+    },
+    "FaultEvent": {
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "fault",
+          "default": "fault",
+          "title": "Name",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "message"
+      ],
+      "title": "FaultEvent",
+      "type": "object"
+    },
+    "GainMessage": {
+      "description": "Server → client on hello and after every ``set_gain``.",
+      "properties": {
+        "type": {
+          "const": "gain",
+          "default": "gain",
+          "title": "Type",
+          "type": "string"
+        },
+        "backend": {
+          "enum": [
+            "alsa",
+            "software"
+          ],
+          "title": "Backend",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        },
+        "min": {
+          "title": "Min",
+          "type": "number"
+        },
+        "max": {
+          "title": "Max",
+          "type": "number"
+        },
+        "step": {
+          "title": "Step",
+          "type": "number"
+        },
+        "unit": {
+          "title": "Unit",
+          "type": "string"
+        },
+        "db": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Db"
+        }
+      },
+      "required": [
+        "type",
+        "backend",
+        "label",
+        "value",
+        "min",
+        "max",
+        "step",
+        "unit",
+        "db"
+      ],
+      "title": "GainMessage",
+      "type": "object"
+    },
+    "HelloMessage": {
+      "properties": {
+        "type": {
+          "const": "hello",
+          "default": "hello",
+          "title": "Type",
+          "type": "string"
+        },
+        "protocol": {
+          "default": 2,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "wake_model": {
+          "title": "Wake Model",
+          "type": "string"
+        },
+        "wake_threshold": {
+          "title": "Wake Threshold",
+          "type": "number"
+        },
+        "device_name": {
+          "title": "Device Name",
+          "type": "string"
+        },
+        "sample_rate": {
+          "title": "Sample Rate",
+          "type": "integer"
+        },
+        "status": {
+          "additionalProperties": true,
+          "title": "Status",
+          "type": "object"
+        },
+        "gain": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gain"
+        },
+        "commands": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Commands",
+          "type": "array"
+        },
+        "assets": {
+          "additionalProperties": true,
+          "title": "Assets",
+          "type": "object"
+        },
+        "ui": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Ui",
+          "type": "array"
+        },
+        "now_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Now Ms"
+        }
+      },
+      "required": [
+        "type",
+        "protocol",
+        "wake_model",
+        "wake_threshold",
+        "device_name",
+        "sample_rate",
+        "status",
+        "gain",
+        "commands",
+        "assets",
+        "ui",
+        "now_ms"
+      ],
+      "title": "HelloMessage",
+      "type": "object"
+    },
+    "IntentEvent": {
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "intent",
+          "default": "intent",
+          "title": "Name",
+          "type": "string"
+        },
+        "intent": {
+          "title": "Intent",
+          "type": "string"
+        },
+        "slots": {
+          "additionalProperties": true,
+          "title": "Slots",
+          "type": "object"
+        },
+        "source": {
+          "enum": [
+            "fastpath",
+            "llm",
+            "none",
+            "floor"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "parse_ms": {
+          "title": "Parse Ms",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "intent",
+        "slots",
+        "source",
+        "parse_ms"
+      ],
+      "title": "IntentEvent",
+      "type": "object"
+    },
+    "MeterMessage": {
+      "description": "Server → client, fast fields (protocol 2).\n\nSent at ``hud.meter_hz`` while PAWN is not ``IDLE`` or when the client subscribed\nwith ``meter: \"fast\"``; otherwise at most ``hud.idle_meter_hz``.",
+      "properties": {
+        "type": {
+          "const": "meter",
+          "default": "meter",
+          "title": "Type",
+          "type": "string"
+        },
+        "rms_db": {
+          "title": "Rms Db",
+          "type": "number"
+        },
+        "peak_db": {
+          "title": "Peak Db",
+          "type": "number"
+        },
+        "wake_score": {
+          "title": "Wake Score",
+          "type": "number"
+        },
+        "vad_prob": {
+          "title": "Vad Prob",
+          "type": "number"
+        },
+        "silence_ms": {
+          "title": "Silence Ms",
+          "type": "integer"
+        },
+        "state": {
+          "title": "State",
+          "type": "string"
+        },
+        "since_ms": {
+          "default": 0,
+          "title": "Since Ms",
+          "type": "integer"
+        },
+        "queue_depth": {
+          "default": 0,
+          "title": "Queue Depth",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "rms_db",
+        "peak_db",
+        "wake_score",
+        "vad_prob",
+        "silence_ms",
+        "state",
+        "since_ms",
+        "queue_depth"
+      ],
+      "title": "MeterMessage",
+      "type": "object"
+    },
+    "MeterMessageV1": {
+      "description": "Protocol-1 meter: the v2 meter merged with the last status (old HUD shape).",
+      "properties": {
+        "type": {
+          "const": "meter",
+          "default": "meter",
+          "title": "Type",
+          "type": "string"
+        },
+        "rms_db": {
+          "title": "Rms Db",
+          "type": "number"
+        },
+        "peak_db": {
+          "title": "Peak Db",
+          "type": "number"
+        },
+        "wake_score": {
+          "title": "Wake Score",
+          "type": "number"
+        },
+        "vad_prob": {
+          "title": "Vad Prob",
+          "type": "number"
+        },
+        "silence_ms": {
+          "title": "Silence Ms",
+          "type": "integer"
+        },
+        "state": {
+          "title": "State",
+          "type": "string"
+        },
+        "since_ms": {
+          "default": 0,
+          "title": "Since Ms",
+          "type": "integer"
+        },
+        "queue_depth": {
+          "default": 0,
+          "title": "Queue Depth",
+          "type": "integer"
+        },
+        "wake_threshold": {
+          "title": "Wake Threshold",
+          "type": "number"
+        },
+        "rss_mb": {
+          "title": "Rss Mb",
+          "type": "number"
+        },
+        "overruns": {
+          "default": 0,
+          "title": "Overruns",
+          "type": "integer"
+        },
+        "whisper_resident": {
+          "default": false,
+          "title": "Whisper Resident",
+          "type": "boolean"
+        },
+        "llm_resident": {
+          "default": false,
+          "title": "Llm Resident",
+          "type": "boolean"
+        },
+        "tts_resident": {
+          "default": false,
+          "title": "Tts Resident",
+          "type": "boolean"
+        },
+        "device_name": {
+          "default": "",
+          "title": "Device Name",
+          "type": "string"
+        },
+        "sample_rate": {
+          "default": 16000,
+          "title": "Sample Rate",
+          "type": "integer"
+        },
+        "stream_rate": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stream Rate"
+        }
+      },
+      "required": [
+        "type",
+        "rms_db",
+        "peak_db",
+        "wake_score",
+        "vad_prob",
+        "silence_ms",
+        "state",
+        "since_ms",
+        "queue_depth",
+        "wake_threshold",
+        "rss_mb",
+        "overruns",
+        "whisper_resident",
+        "llm_resident",
+        "tts_resident",
+        "device_name",
+        "sample_rate",
+        "stream_rate"
+      ],
+      "title": "MeterMessageV1",
+      "type": "object"
+    },
+    "PartialEvent": {
+      "description": "Streaming ASR hypothesis while LISTEN (replaced by the final transcript).",
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "partial",
+          "default": "partial",
+          "title": "Name",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "text"
+      ],
+      "title": "PartialEvent",
+      "type": "object"
+    },
+    "ReplyEvent": {
+      "additionalProperties": true,
+      "description": "``seq`` 0 opens a reply line; ``seq`` > 0 replaces it (phrased replies stream).",
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "reply",
+          "default": "reply",
+          "title": "Name",
+          "type": "string"
+        },
+        "kind": {
+          "default": "reply",
+          "enum": [
+            "reply",
+            "alert"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "seq": {
+          "default": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "tts_ms": {
+          "default": 0.0,
+          "title": "Tts Ms",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "kind",
+        "text",
+        "seq",
+        "tts_ms"
+      ],
+      "title": "ReplyEvent",
+      "type": "object"
+    },
+    "SetCommandMessage": {
+      "description": "Client → server: enable/disable a command plugin (persisted).",
+      "properties": {
+        "type": {
+          "const": "set_command",
+          "default": "set_command",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "enabled"
+      ],
+      "title": "SetCommandMessage",
+      "type": "object"
+    },
+    "SetGainMessage": {
+      "description": "Client → server: percent for ``alsa``, dB for ``software``.",
+      "properties": {
+        "type": {
+          "const": "set_gain",
+          "default": "set_gain",
+          "title": "Type",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "value"
+      ],
+      "title": "SetGainMessage",
+      "type": "object"
+    },
+    "StateEvent": {
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "state",
+          "default": "state",
+          "title": "Name",
+          "type": "string"
+        },
+        "state": {
+          "title": "State",
+          "type": "string"
+        },
+        "since_ms": {
+          "default": 0,
+          "title": "Since Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "state",
+        "since_ms"
+      ],
+      "title": "StateEvent",
+      "type": "object"
+    },
+    "StatusMessage": {
+      "description": "Server → protocol-2 clients: slow fields, only on change (≤ 1 Hz).",
+      "properties": {
+        "type": {
+          "const": "status",
+          "default": "status",
+          "title": "Type",
+          "type": "string"
+        },
+        "wake_threshold": {
+          "title": "Wake Threshold",
+          "type": "number"
+        },
+        "rss_mb": {
+          "title": "Rss Mb",
+          "type": "number"
+        },
+        "overruns": {
+          "default": 0,
+          "title": "Overruns",
+          "type": "integer"
+        },
+        "whisper_resident": {
+          "default": false,
+          "title": "Whisper Resident",
+          "type": "boolean"
+        },
+        "llm_resident": {
+          "default": false,
+          "title": "Llm Resident",
+          "type": "boolean"
+        },
+        "tts_resident": {
+          "default": false,
+          "title": "Tts Resident",
+          "type": "boolean"
+        },
+        "device_name": {
+          "default": "",
+          "title": "Device Name",
+          "type": "string"
+        },
+        "sample_rate": {
+          "default": 16000,
+          "title": "Sample Rate",
+          "type": "integer"
+        },
+        "stream_rate": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stream Rate"
+        },
+        "wake_paused": {
+          "default": false,
+          "title": "Wake Paused",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "wake_threshold",
+        "rss_mb",
+        "overruns",
+        "whisper_resident",
+        "llm_resident",
+        "tts_resident",
+        "device_name",
+        "sample_rate",
+        "stream_rate",
+        "wake_paused"
+      ],
+      "title": "StatusMessage",
+      "type": "object"
+    },
+    "SubscribeMessage": {
+      "description": "Client → server: pick the protocol and the meter rate.\n\nA client that never sends this is protocol 1 with the ``slow`` meter. Send it again\nany time to switch (e.g. ``fast`` while a diagnostics view is open).",
+      "properties": {
+        "type": {
+          "const": "subscribe",
+          "default": "subscribe",
+          "title": "Type",
+          "type": "string"
+        },
+        "protocol": {
+          "default": 2,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "meter": {
+          "default": "slow",
+          "enum": [
+            "slow",
+            "fast"
+          ],
+          "title": "Meter",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "protocol",
+        "meter"
+      ],
+      "title": "SubscribeMessage",
+      "type": "object"
+    },
+    "TranscriptEvent": {
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "transcript",
+          "default": "transcript",
+          "title": "Name",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "duration_ms": {
+          "title": "Duration Ms",
+          "type": "number"
+        },
+        "infer_ms": {
+          "title": "Infer Ms",
+          "type": "number"
+        },
+        "rtf": {
+          "title": "Rtf",
+          "type": "number"
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "text",
+        "duration_ms",
+        "infer_ms",
+        "rtf",
+        "engine",
+        "reason"
+      ],
+      "title": "TranscriptEvent",
+      "type": "object"
+    },
+    "UiActionMessage": {
+      "description": "Client → server: a widget control was used (routed to the owning command).",
+      "properties": {
+        "type": {
+          "const": "ui_action",
+          "default": "ui_action",
+          "title": "Type",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "action",
+        "data"
+      ],
+      "title": "UiActionMessage",
+      "type": "object"
+    },
+    "UiMessage": {
+      "description": "Server → client: a command opens/updates/closes a HUD window.\n\n``update`` carries only the changed ``data`` keys; ``hello.ui`` replays every\nopen window (``op: open``) to late clients.",
+      "properties": {
+        "type": {
+          "const": "ui",
+          "default": "ui",
+          "title": "Type",
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "open",
+            "update",
+            "close"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Command"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "anchor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Anchor"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "op",
+        "id",
+        "kind",
+        "command",
+        "title",
+        "anchor",
+        "data"
+      ],
+      "title": "UiMessage",
+      "type": "object"
+    }
+  }
+}

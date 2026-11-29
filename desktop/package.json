@@ -1,0 +1,43 @@
+{
+  "name": "pawn-desktop",
+  "productName": "PAWN",
+  "version": "0.2.0",
+  "private": true,
+  "description": "PAWN desktop shell: tray, hotkeys and window for the pawn-assistant HUD and pawnai-recorder.",
+  "license": "MIT",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "icons": "node scripts/make-icons.cjs",
+    "test": "node --test test/",
+    "dist": "npm run icons && electron-builder --linux AppImage",
+    "dist:pacman": "npm run icons && electron-builder --linux pacman  # needs libxcrypt-compat (fpm's ruby)"
+  },
+  "devDependencies": {
+    "electron": "45.3.2",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "org.codref.pawn",
+    "productName": "PAWN",
+    "executableName": "pawn-desktop",
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "lib/**",
+      "offline.html",
+      "assets/**"
+    ],
+    "linux": {
+      "category": "Utility",
+      "icon": "assets/icon-512.png",
+      "synopsis": "PAWN voice assistant and recorder",
+      "target": [
+        "AppImage"
+      ],
+      "maintainer": "codref"
+    }
+  },
+  "author": "codref",
+  "homepage": "https://github.com/codref/pawnai-assistant"
+}

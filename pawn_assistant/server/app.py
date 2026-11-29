@@ -10,60 +10,36 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from pawn_assistant.config import Settings
 from pawn_assistant.pipeline.loop import WakeLoop
+from pawn_assistant.configui.assistant import AssistantConfig
+from pawn_assistant.server.hub import PROTOCOL_VERSION, Hub
+from pawn_assistant.server.recorder_routes import install_recorder_routes, recorder_status
+from pawn_assistant.server.settings_routes import install_settings_routes
+from pawn_assistant.server.origin import SAFE_METHODS, allowed_origins, origin_allowed
+
+__all__ = ["Hub", "create_app"]
 
 logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+# The Vue HUD (ui/, `make ui`) builds here; hashed files live under assets/.
+DIST_DIR = STATIC_DIR / "dist"
+_RESERVED = ("api/", "ws", "plugins/", "static/", "assets/", "health")
 
 
-class Hub:
-    """Broadcast JSON messages to connected HUD clients."""
-
-    def __init__(self) -> None:
-        self._clients: set[WebSocket] = set()
-        self._lock = asyncio.Lock()
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-
-    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
-
-    async def connect(self, ws: WebSocket) -> None:
-        await ws.accept()
-        async with self._lock:
-            self._clients.add(ws)
-
-    async def disconnect(self, ws: WebSocket) -> None:
-        async with self._lock:
-            self._clients.discard(ws)
-
-    def publish_threadsafe(self, payload: dict[str, Any]) -> None:
-        loop = self._loop
-        if loop is None or not loop.is_running():
-            return
-        asyncio.run_coroutine_threadsafe(self._broadcast(payload), loop)
-
-    async def _broadcast(self, payload: dict[str, Any]) -> None:
-        data = json.dumps(payload)
-        async with self._lock:
-            clients = list(self._clients)
-        dead: list[WebSocket] = []
-        for ws in clients:
-            try:
-                await ws.send_text(data)
-            except Exception:  # noqa: BLE001
-                dead.append(ws)
-        for ws in dead:
-            await self.disconnect(ws)
-
-
-def create_app(settings: Settings, wake_loop: Optional[WakeLoop] = None) -> FastAPI:
-    hub = Hub()
+def create_app(
+    settings: Settings,
+    wake_loop: Optional[WakeLoop] = None,
+    *,
+    overrides: Optional[dict[str, Any]] = None,
+) -> FastAPI:
+    hub = Hub(idle_meter_hz=settings.idle_meter_hz)
+    origins = allowed_origins(settings.host, settings.port, settings.allowed_origins or ())
     state: dict[str, Any] = {"settings": settings, "loop": wake_loop, "hub": hub}
 
     @asynccontextmanager
@@ -88,22 +64,59 @@ def create_app(settings: Settings, wake_loop: Optional[WakeLoop] = None) -> Fast
     app = FastAPI(title="Pawn Assistant", lifespan=lifespan)
     app.state.pawn = state
 
+    def on_live(live: Settings, paths: list[str]) -> None:
+        wl = state["loop"]
+        if "hud.meter_hz" in paths and wl is not None:
+            wl._meter_interval = 1.0 / live.meter_hz
+        if "hud.idle_meter_hz" in paths:
+            hub.set_idle_meter_hz(live.idle_meter_hz)
+
+    config_ui = AssistantConfig(settings, overrides=overrides, on_live=on_live)
+    state["config"] = config_ui
+    install_settings_routes(app, config_ui, hub, lambda: state["loop"])
+    install_recorder_routes(app, config_ui, lambda: state["loop"])
+
+    @app.middleware("http")
+    async def check_origin(request: Request, call_next):
+        # State-changing HTTP routes must come from the HUD itself (see server/origin.py).
+        if request.method not in SAFE_METHODS and not origin_allowed(
+            request.headers.get("origin"), origins
+        ):
+            return JSONResponse({"detail": "origin not allowed"}, status_code=403)
+        return await call_next(request)
+
     @app.get("/health")
     async def health() -> dict:
         wl: WakeLoop = app.state.pawn["loop"]
         return {"ok": True, **wl.snapshot_status()}
 
+    def _index() -> FileResponse:
+        page = DIST_DIR / "index.html"
+        if not page.is_file():
+            raise HTTPException(
+                status_code=503,
+                detail="HUD not built: run `make ui` (or `npm --prefix ui run build`)",
+            )
+        # The shell page must never be cached: it names the current hashed assets.
+        return FileResponse(page, headers={"Cache-Control": "no-cache"})
+
     @app.get("/")
     async def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return _index()
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
-        await hub.connect(ws)
+        origin = ws.headers.get("origin")
+        if not origin_allowed(origin, origins):
+            logger.warning("refused HUD websocket from origin %s", origin)
+            await ws.close(code=1008)  # policy violation; the handshake gets a 403
+            return
+        await ws.accept()
         wl: WakeLoop = app.state.pawn["loop"]
         settings = app.state.pawn["settings"]
         hello = {
             "type": "hello",
+            "protocol": PROTOCOL_VERSION,
             "wake_model": settings.wake_model,
             "wake_threshold": settings.wake_threshold,
             "device_name": wl.capture.device_info.name,
@@ -114,8 +127,10 @@ def create_app(settings: Settings, wake_loop: Optional[WakeLoop] = None) -> Fast
             "assets": wl.commands.assets(),
             "ui": wl.ctx.ui.snapshot(),
             "now_ms": round(time.time() * 1000),
+            "recorder": recorder_status(wl),
         }
         await ws.send_text(json.dumps(hello))
+        client = await hub.add(ws)
         try:
             while True:
                 raw = await ws.receive_text()
@@ -123,19 +138,23 @@ def create_app(settings: Settings, wake_loop: Optional[WakeLoop] = None) -> Fast
                     msg = json.loads(raw)
                 except ValueError:
                     continue
-                if isinstance(msg, dict) and msg.get("type") == "set_gain":
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("type") == "subscribe":
+                    await hub.subscribe(client, msg)
+                elif msg.get("type") == "set_gain":
                     try:
                         value = float(msg["value"])
                     except (KeyError, TypeError, ValueError):
                         continue
                     state = await asyncio.to_thread(wl.gain.set, value)
-                    await hub._broadcast({"type": "gain", **state})
-                elif isinstance(msg, dict) and msg.get("type") == "set_command":
+                    await hub.publish({"type": "gain", **state})
+                elif msg.get("type") == "set_command":
                     name = str(msg.get("name") or "")
                     enabled = bool(msg.get("enabled"))
                     await asyncio.to_thread(wl.set_command_enabled, name, enabled)
-                    await hub._broadcast({"type": "commands", "commands": wl.commands.describe()})
-                elif isinstance(msg, dict) and msg.get("type") == "ui_action":
+                    await hub.publish({"type": "commands", "commands": wl.commands.describe()})
+                elif msg.get("type") == "ui_action":
                     wid = str(msg.get("id") or "")
                     action = str(msg.get("action") or "")
                     data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
@@ -155,4 +174,17 @@ def create_app(settings: Settings, wake_loop: Optional[WakeLoop] = None) -> Fast
         return FileResponse(target, headers={"Cache-Control": "no-cache"})
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.mount(
+        "/assets",
+        StaticFiles(directory=str(DIST_DIR / "assets"), check_dir=False),
+        name="assets",
+    )
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str) -> FileResponse:
+        # Client-side routes (/settings, /recorder, …) load the HUD; unknown files 404.
+        if path.startswith(_RESERVED) or "." in path.rsplit("/", 1)[-1]:
+            raise HTTPException(status_code=404)
+        return _index()
+
     return app

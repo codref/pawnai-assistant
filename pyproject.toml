@@ -31,6 +31,7 @@ dependencies = [
     "llama-cpp-python>=0.3.0",
     "piper-tts>=1.2.0",
     "huggingface-hub>=0.20.0",
+    "ruamel-yaml>=0.18",
 ]
 
 [project.optional-dependencies]
@@ -57,7 +58,7 @@ pawn-assistant = "pawn_assistant.__main__:main"
 include = ["pawn_assistant*"]
 
 [tool.setuptools.package-data]
-pawn_assistant = ["static/**/*", "commands/builtin/**/*.js", "commands/builtin/**/*.css"]
+pawn_assistant = ["static/**/*"]
 
 [tool.ruff]
 line-length = 100

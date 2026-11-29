@@ -4,7 +4,9 @@ Replace the Phaser HUD with a light Vue 3 + Quasar app in the same cyberpunk sty
 daemons (assistant and recorder) a settings UI, show recorder activity in the HUD, and wrap it
 all in a thin Electron tray app for Linux.
 
-Status: **plan**, nothing implemented. Phase 0 must confirm the CPU diagnosis before Phase 2.
+Status: **Phases 1–6 implemented** (2026-11-29). Phase 0 was skipped; its measurement was done
+after Phase 2 instead. See *Implementation status* for what shipped, what changed from this plan,
+and the measured numbers.
 
 ## Goals
 
@@ -19,6 +21,59 @@ Status: **plan**, nothing implemented. Phase 0 must confirm the CPU diagnosis be
    the comments in the YAML files.
 5. **A Linux desktop app** (tray, hotkeys, autostart) that adds nothing to the Python
    processes; a plain browser on `127.0.0.1` keeps working.
+
+## Implementation status
+
+### Measured
+
+| What | Before | After |
+|---|---|---|
+| HUD page idle CPU, headless Chrome, 30 s | ~160% of a core (Phaser WebGL; software GL in headless, so lower on a real GPU, but never zero) | renderer 0.13 s of CPU over 45 s *including page load*: ≈ 0 |
+| WS traffic per client while IDLE | 12.5 msg/s | 1.8 msg/s (`slow`), 12.4 msg/s (`fast`, diagnostics open) |
+| HUD download | Phaser ~1 MB from a CDN + Google Fonts | 688 KB total, all local |
+| Desktop shell (Electron 45, GPU off), PSS | — | tray only ~240 MB, window open ~300 MB, idle CPU with window open 0.5% of a core |
+| Intent eval (`ask --eval tests/data/commands_it.yaml`) | 53/54, p50 614 ms | 54/54, p50 635 ms (recorder intents included) |
+
+The shell's memory is far above the 40–60 / 100–150 MB guessed in this plan: Chromium's browser
+(~115 MB) and GPU (~60 MB even with acceleration off) processes stay up with no window. If that
+matters on the 8 GB laptop, a plain browser tab/app window (`chromium --app=http://127.0.0.1:8787`)
+costs the same per window but nothing when closed; Tauri (WebKitGTK) would be the lighter shell.
+
+### Changed from the plan
+
+- **No in-process `reload` level.** The loop caches most settings at start, so fields are either
+  `live` (the ~20 the loop reads per use: thresholds, VAD timings, beep, barge-in, meter rates) or
+  `restart`, where *Restart PAWN* re-executes `serve` in place (same PID, works with or without
+  systemd).
+- **Recorder `next_session`** = the recorder restarts itself after a save as soon as no take is
+  running (`RecorderSettings.restart_requested`, checked by the serve loop).
+- **Recorder events**: `/events` streams whole snapshots (+ level); the assistant's
+  `RecorderRelay` diffs consecutive snapshots into typed events. One place decides what the HUD shows.
+- **Settings schema without pydantic**: a small typed spec (`configui/spec.py`), vendored
+  into the recorder (`server/configspec.py`, `server/configyaml.py`) so the recorder gains no
+  pydantic dependency. Keep both copies in sync.
+- **No `/recorder` route** yet: the session window (opens on start, lingers after stop), the REC chip
+  and log lines cover the live take; browsing past sessions is not in the HUD.
+- **Recorder link** lives under `commands.recorder` (the plugin's own config), not a top-level section.
+- **Intent LLM context** is now sized from the system prompt (`llm.context_size`): the recorder's
+  intents pushed the old fixed 1024-token context over its limit. Recorder intents are listed after
+  the everyday ones with short descriptions (that took the eval from 52/54 to 54/54).
+- **Added**: pause wake word (`P`, tray, hotkey; the wake model is not even run while paused), the
+  `/pill` compact window, GPU acceleration off by default in the shell.
+- `desktop-dist` builds the **AppImage** only: the pacman target needs `libxcrypt-compat` for
+  electron-builder's bundled fpm (`npm --prefix desktop run dist:pacman`).
+
+### Found while testing (not fixed here)
+
+- **Recorder chunk length with non-16 kHz devices**: on `pulse` (44.1 kHz) a "20 s" chunk is 7.26 s.
+  `chunk_size` is counted in samples at `recording.rate`, not at the device rate (pre-existing).
+- **Recorder default input**: when the assistant holds `hw:0,0`, the recorder's default device
+  fails to open ("Unanticipated host error"). The HUD surfaces it; use `pulse`. The recorder has no
+  `recording.device` key yet, so the device is chosen per start (`device_id`).
+- **Assistant memory at idle**: ~2.1–3.6 GB RSS with the current `pawn-assistant.yaml` (intent LLM
+  and Piper loaded at start), far over the ~200 MB always-on budget in `plan.md`.
+- Recorder suite: `test_callback_flushes_when_the_chunk_fills` already failed before these changes.
+- Global hotkeys on Wayland: registration succeeds, firing depends on the compositor (not verified).
 
 ## Why the current HUD is heavy (to confirm in Phase 0)
 
@@ -313,6 +368,19 @@ daemon.
 1. **Protocol + backend**
    - Adaptive meter, split `status`, Origin check, protocol v2, generated TypeScript types.
    - **Exit:** the old HUD still works; idle WS traffic is ≤ 2 msg/s.
+   - **Done.** Measured on the real `serve` (hey_pawn, ALC3204), steady IDLE, 20 s per
+     client: v1 client 1.80 msg/s, v2 `slow` 1.85 msg/s (1 `status`), v2 `fast` 12.4 msg/s
+     (the meter is emitted per 80 ms frame, so 12.5 Hz is the real ceiling, not 20).
+     Before: 12.5 msg/s per client in every state. A page from a foreign origin gets
+     HTTP 403. The old HUD speaks v2 (`subscribe` + `status`) with all fields filled.
+   - Deferred: the TypeScript generation step needs `ui/`, so Phase 2 adds
+     `json-schema-to-typescript` over the committed `contracts/hud-protocol.schema.json`
+     (`pawn-assistant protocol-schema -o …`, kept in sync by a test). The `recorder` field
+     in `hello` lands with Phase 5.
+   - Seen while measuring: with the current `pawn-assistant.yaml`, the process sits at
+     ~2.1–3.6 GB RSS in IDLE because the intent LLM and Piper are loaded at start. That is
+     far over the ~200 MB always-on budget in `plan.md`; it's a config/prefetch matter,
+     separate from the HUD.
 2. **Vue HUD at parity**
    - `ui/` scaffold; theme; orb + chip + transcript + diagnostics drawer + modules dialog +
      gain; `FloatWindow` WM; `WidgetHost` (legacy widgets).

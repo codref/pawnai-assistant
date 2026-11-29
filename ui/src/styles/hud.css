@@ -1,0 +1,192 @@
+/* Base HUD chrome: page, mast, panels, buttons, chips. */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: radial-gradient(ellipse at 30% 20%, #0d1a24 0%, var(--void) 55%) fixed;
+  color: var(--text);
+  font-family: var(--font-mono);
+  overflow: hidden;
+}
+
+body.body--dark {
+  background: radial-gradient(ellipse at 30% 20%, #0d1a24 0%, var(--void) 55%) fixed;
+}
+
+::selection {
+  background: rgba(61, 231, 255, 0.3);
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--cyan-dim);
+  padding: 0.75rem 0.9rem;
+  clip-path: var(--chamfer-md);
+}
+
+.panel h2 {
+  margin: 0 0 0.5rem;
+  font-family: var(--font-display);
+  font-size: 0.7rem;
+  line-height: 1.2;
+  letter-spacing: 0.22em;
+  color: var(--amber);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.panel dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  gap: 0.2rem 0.5rem;
+  font-size: 0.78rem;
+}
+
+.panel dt {
+  color: var(--muted);
+}
+
+.panel dd {
+  margin: 0;
+  color: var(--cyan);
+  user-select: text;
+  word-break: break-all;
+}
+
+.panel dd.hot {
+  color: var(--fault);
+}
+
+.hud-btn {
+  font: inherit;
+  font-size: 0.72rem;
+  letter-spacing: 0.18em;
+  padding: 0.4rem 0.9rem;
+  color: var(--cyan);
+  background: var(--well);
+  border: 1px solid var(--cyan-dim);
+  cursor: pointer;
+  clip-path: var(--chamfer-sm);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hud-btn:hover,
+.hud-btn:focus-visible,
+.hud-btn[aria-pressed="true"] {
+  border-color: var(--cyan);
+  box-shadow: inset 0 0 12px rgba(61, 231, 255, 0.18);
+  outline: none;
+}
+
+.hud-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hud-btn kbd {
+  font: inherit;
+  color: var(--muted);
+  margin-left: 0.4rem;
+}
+
+.hud-btn.danger {
+  color: var(--fault);
+  border-color: #6a1f33;
+}
+
+.hud-btn.danger:hover,
+.hud-btn.danger:focus-visible {
+  border-color: var(--fault);
+  box-shadow: inset 0 0 12px rgba(255, 61, 110, 0.2);
+}
+
+.hud-btn.rec {
+  color: var(--rec);
+  border-color: #6a1f33;
+}
+
+.hud-btn.rec:hover,
+.hud-btn.rec:focus-visible {
+  border-color: var(--rec);
+  box-shadow: inset 0 0 12px rgba(255, 45, 85, 0.22);
+}
+
+.hud-chip {
+  padding: 0.35rem 0.85rem;
+  border: 1px solid var(--cyan-dim);
+  color: var(--cyan);
+  letter-spacing: 0.2em;
+  font-size: 0.9rem;
+  background: var(--well);
+  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+  white-space: nowrap;
+}
+
+.hud-input {
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--text);
+  background: var(--well);
+  border: 1px solid var(--line);
+  padding: 0.35rem 0.5rem;
+  outline: none;
+}
+
+.hud-input:focus {
+  border-color: var(--cyan);
+}
+
+input[type="range"] {
+  accent-color: var(--cyan);
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.wg-kv {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.2rem 0.75rem;
+}
+
+.wg-kv dt {
+  color: var(--muted);
+}
+
+.wg-kv dd {
+  margin: 0;
+  color: var(--cyan);
+  word-break: break-word;
+}
+
+.wg-text {
+  margin: 0;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}

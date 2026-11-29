@@ -159,6 +159,14 @@ def parse_output(raw: str, names: Optional[Iterable[str]] = None) -> tuple[str, 
 # --------------------------------------------------------------------- runtime
 
 
+def context_size(system_prompt: str, reserve_tokens: int = 384) -> int:
+    """llama.cpp context for ``system_prompt``: a generous token estimate (Italian/
+    English text runs ~3.2 chars per Qwen token; 2.5 leaves headroom) plus the
+    utterance and the answer, rounded up to 512. Never below 1024."""
+    estimate = int(len(system_prompt) / 2.5) + reserve_tokens
+    return max(1024, -(-estimate // 512) * 512)
+
+
 class IntentLLM:
     """Lazy llama.cpp wrapper with idle unload (mirrors ``WhisperASR``)."""
 
@@ -167,7 +175,9 @@ class IntentLLM:
         model: str = "qwen2.5-1.5b",
         n_threads: int = 4,
         idle_unload_s: float = 300.0,
-        n_ctx: int = 1024,  # ~430-token prompt + utterance + short JSON
+        # None = sized from the system prompt (grows with the enabled plugins'
+        # intents) + room for the utterance and the short JSON answer.
+        n_ctx: Optional[int] = None,
         # ~11 MB per cached prompt state: intent parse + one per phrasing intent.
         cache_bytes: int = 128 * 1024 * 1024,
         intents: Optional[Iterable[Intent]] = None,
@@ -175,10 +185,10 @@ class IntentLLM:
         self.model = model
         self.n_threads = n_threads
         self.idle_unload_s = idle_unload_s
-        self.n_ctx = n_ctx
         self._intents = _resolve(intents)
         self._names = frozenset(i.name for i in self._intents)
         self.system_prompt = build_system_prompt(self._intents)
+        self.n_ctx = n_ctx or context_size(self.system_prompt)
         self._grammar_text = build_grammar(self._intents)
         self._llm = None
         self._grammar = None

@@ -1,0 +1,130 @@
+"""Recorder plugin: snapshot diffs → HUD events, intents, client errors. No recorder needed."""
+
+from pawn_assistant.commands.base import CommandContext
+from pawn_assistant.commands.builtin.recorder import RecorderCommand
+from pawn_assistant.commands.builtin.recorder.client import RecorderError
+from pawn_assistant.commands.builtin.recorder.relay import RecorderRelay, diff_events, status_of
+from pawn_assistant.commands.ui import UiBridge
+
+
+def snap(recording=False, chunks=(), notes=(), shots=(), err=None, first=1, elapsed=0.0):
+    return {
+        "recording": recording,
+        "session_id": "261129100000",
+        "session_label": "",
+        "elapsed_sec": elapsed,
+        "chunks": [{"index": i, "status": s, "duration_sec": 120.0, "file_path": f"c{i}.flac"} for i, s in chunks],
+        "notes": [{"id": f"n{i}", "text": t} for i, t in enumerate(notes)],
+        "screenshots": [{"id": f"s{i}", "output": o} for i, o in enumerate(shots)],
+        "last_error": err,
+        "take_first_chunk": first,
+        "chunk_size_sec": 120,
+        "chunk_elapsed_sec": 10.0,
+        "pending_uploads": sum(1 for _, s in chunks if s == "saving"),
+        "screenshots_enabled": True,
+        "device_name": "mic",
+    }
+
+
+def names(events):
+    return [e["name"] for e in events]
+
+
+def test_diff_follows_a_take():
+    a = snap()
+    b = snap(recording=True)
+    c = snap(recording=True, chunks=[(1, "saving")])
+    d = snap(recording=True, chunks=[(1, "diarize_published")], notes=["call Marco"])
+    e = snap(recording=True, chunks=[(1, "diarize_published"), (2, "upload_failed")], shots=["DP-1"], err="upload failed")
+    f = snap(recording=False, chunks=[(1, "diarize_published"), (2, "upload_failed")], elapsed=250.0)
+    assert diff_events(None, a) == []
+    assert names(diff_events(a, b)) == ["session_started"]
+    assert names(diff_events(b, c)) == ["chunk_closed"]
+    assert names(diff_events(c, d)) == ["chunk_uploaded", "job_queued", "note_added"]
+    assert names(diff_events(d, e)) == ["upload_failed", "screenshot_taken", "error"]
+    stopped = diff_events(e, f)
+    assert names(stopped) == ["session_stopped"]
+    assert stopped[0]["chunks"] == 2 and stopped[0]["elapsed_sec"] == 250.0
+
+
+def test_status_only_shows_this_takes_chunks():
+    s = status_of(snap(recording=True, chunks=[(1, "uploaded"), (2, "uploaded"), (3, "saving")], first=3), True)
+    assert [c["index"] for c in s["chunks"]] == [3]
+    assert s["pending_uploads"] == 1
+    assert status_of(None, False) == {"reachable": False, "recording": False}
+
+
+def test_relay_publishes_status_and_events_and_marks_reachable():
+    out = []
+    relay = RecorderRelay(client=None, publish=out.append)
+    relay.handle("snapshot", snap())
+    relay.handle("snapshot", snap(recording=True))
+    relay.handle("level", {"db": -32.5})
+    ops = [(m["op"], m.get("name")) for m in out]
+    assert ops == [("status", None), ("event", "session_started"), ("status", None), ("level", None)]
+    assert relay.status["recording"] is True and relay.reachable
+
+
+class FakeClient:
+    def __init__(self, fail=None):
+        self.calls = []
+        self.fail = fail
+        self.token = ""
+
+    def _do(self, name, *args):
+        self.calls.append((name, *args))
+        if self.fail:
+            raise self.fail
+        return {"elapsed_sec": 754.0, "recording": True}
+
+    def start(self, label=None):
+        return self._do("start")
+
+    def stop(self):
+        return self._do("stop")
+
+    def note(self, text):
+        return self._do("note", text)
+
+    def status(self):
+        return self._do("status")
+
+
+def _cmd(client):
+    cmd = RecorderCommand()
+    cmd.client = client
+    return cmd, CommandContext(lang="it")
+
+
+def test_note_fast_match_extracts_text():
+    cmd = RecorderCommand()
+    assert cmd.fast_match("aggiungi una nota chiamare marco domani").slots == {"text": "chiamare marco domani"}
+    assert cmd.fast_match("nota comprare il latte").slots == {"text": "comprare il latte"}
+    assert cmd.fast_match("che ore sono") is None
+
+
+def test_intents_reply_and_map_errors():
+    cmd, ctx = _cmd(FakeClient())
+    assert cmd.start({}, ctx) == "Registrazione avviata."
+    assert cmd.stop({}, ctx) == "Registrazione fermata dopo 12 minuti."
+    assert cmd.note({"text": "chiamare Marco"}, ctx) == "Nota aggiunta."
+    assert cmd.status_intent({}, ctx) == "Sì, registro da 12 minuti."
+    cmd, ctx = _cmd(FakeClient(RecorderError(409, "already recording")))
+    assert cmd.start({}, ctx) == "Sto già registrando."
+    cmd, ctx = _cmd(FakeClient(RecorderError(0, "down")))
+    assert cmd.stop({}, ctx) == "Il registratore non risponde."
+
+
+def test_session_window_opens_and_lingers_after_stop():
+    sent = []
+    cmd = RecorderCommand()
+    cmd.ctx = CommandContext(ui=UiBridge(emit=sent.append))
+    on = status_of(snap(recording=True), True)
+    cmd._on_change(on, [{"name": "session_started"}])
+    assert cmd.ctx.ui.is_open("recorder:session")
+    cmd._on_change({**on, "elapsed_sec": 5.0}, [])
+    off = status_of(snap(recording=False), True)
+    cmd._on_change(off, [{"name": "session_stopped"}])
+    assert cmd._closer is not None
+    cmd._closer.cancel()
+    assert [m["op"] for m in sent] == ["open", "update", "update"]

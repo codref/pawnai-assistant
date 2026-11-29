@@ -42,6 +42,9 @@ logger = logging.getLogger(__name__)
 EventCallback = Callable[[dict[str, Any]], None]
 
 
+STATUS_INTERVAL_S = 1.0
+
+
 class State(str, Enum):
     IDLE = "IDLE"
     STIR = "STIR"
@@ -71,6 +74,8 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
 
 class WakeLoop:
     """Background audio pipeline that publishes meters and events."""
+
+    wake_paused = False  # class default; set per instance by set_wake_paused()
 
     def __init__(
         self,
@@ -191,6 +196,12 @@ class WakeLoop:
         self._process = psutil.Process()
         self._meter_interval = 1.0 / settings.meter_hz
         self._next_meter = 0.0
+        # Slow fields go out as a separate "status" message, only when they change
+        # and at most once per STATUS_INTERVAL_S (protocol v2).
+        self._next_status = 0.0
+        self._last_status: Optional[dict[str, Any]] = None
+        self._rss_cache = (0.0, -1.0)  # (value_mb, monotonic stamp)
+        self.wake_paused = False  # HUD / desktop tray "pause wake word"
         self._lock = threading.Lock()
         # Barge-in: set by the audio thread when the wake word cuts PAWN off;
         # doubles as the stop flag for playback on the worker thread.
@@ -219,6 +230,7 @@ class WakeLoop:
                 "debug_audio": str(self.debug.directory) if self.debug else None,
                 "aec": self.aec_active,
                 "barge_in": self.barge_in_ready,
+                "wake_paused": self.wake_paused,
             }
 
     @property
@@ -337,10 +349,17 @@ class WakeLoop:
         return self.commands.ui_action(widget_id, action, data)
 
     def _rss_mb(self) -> float:
+        # Cached for a second: memory_info() reads /proc, and the meter asks often.
+        value, stamp = self._rss_cache
+        now = time.monotonic()
+        if stamp >= 0 and now - stamp < 1.0:
+            return value
         try:
-            return self._process.memory_info().rss / (1024.0 * 1024.0)
+            value = self._process.memory_info().rss / (1024.0 * 1024.0)
         except Exception:  # noqa: BLE001
-            return 0.0
+            value = 0.0
+        self._rss_cache = (value, now)
+        return value
 
     def _set_state(self, state: State) -> None:
         if state == self._state:
@@ -372,27 +391,52 @@ class WakeLoop:
         if now < self._next_meter:
             return
         self._next_meter = now + self._meter_interval
-        since_ms = int((now - self._state_since) * 1000)
-        payload = {
+        self._publish_meter(self.meter_payload(now))
+        if now >= self._next_status:
+            status = self.status_payload()
+            if status != self._last_status:
+                self._last_status = status
+                self._next_status = now + STATUS_INTERVAL_S
+                self._publish_meter(status)
+
+    def meter_payload(self, now: Optional[float] = None) -> dict[str, Any]:
+        """Fast fields (protocol v2 ``meter``): sent at ``meter_hz``, gated per client."""
+        now = time.monotonic() if now is None else now
+        return {
             "type": "meter",
             "rms_db": round(self._last_rms, 1),
             "peak_db": round(self._last_peak, 1),
             "wake_score": round(self._wake_score, 3),
-            "wake_threshold": self.settings.wake_threshold,
             "vad_prob": round(self._vad_prob, 3),
             "silence_ms": int(self._silence_ms),
             "state": self._state.value,
-            "since_ms": since_ms,
-            "rss_mb": round(self._rss_mb(), 1),
-            "overruns": self.capture.overruns,
+            "since_ms": int((now - self._state_since) * 1000),
             "queue_depth": self.capture.queue_depth,
+        }
+
+    def status_payload(self) -> dict[str, Any]:
+        """Slow fields (protocol v2 ``status``): sent only on change, at most 1 Hz."""
+        return {
+            "type": "status",
+            "wake_threshold": self.settings.wake_threshold,
+            # Whole MB: finer steps would make the "on change" message fire every second.
+            "rss_mb": float(round(self._rss_mb())),
+            "overruns": self.capture.overruns,
             "whisper_resident": self.asr.resident,
             "llm_resident": self.llm_resident,
             "tts_resident": self.tts_resident,
             "device_name": self.capture.device_info.name,
             "sample_rate": self.settings.sample_rate,
             "stream_rate": self.capture.device_info.stream_rate,
+            "wake_paused": self.wake_paused,
         }
+
+    def set_wake_paused(self, paused: bool) -> None:
+        self.wake_paused = bool(paused)
+        self._next_status = 0.0  # tell clients on the next meter tick
+        logger.info("wake word %s", "paused" if paused else "resumed")
+
+    def _publish_meter(self, payload: dict[str, Any]) -> None:
         try:
             self.on_meter(payload)
         except Exception:  # noqa: BLE001
@@ -502,7 +546,8 @@ class WakeLoop:
         self._end_barge_window()
 
         if self._state in (State.IDLE, State.STIR):
-            if muted:
+            if muted or self.wake_paused:
+                # Paused from the HUD / tray: not even scored (saves the model's CPU too).
                 self._wake_score = 0.0
             else:
                 self._wake_score = self.wake.score(frame)

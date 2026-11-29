@@ -102,7 +102,6 @@ class PawnCommand(Command):
     description = "Spoken conversation with the pawn agent; keypad unlock for full access."
     order = 40
     cancel_words = ("conversazione", "conversation", "pawn")
-    assets = {"js": ("widget.js",), "css": ("widget.css",)}
 
     def __init__(self) -> None:
         super().__init__()

@@ -15,3 +15,4 @@ wakewords/
 pawn-assistant.yaml
 .pawn-assistant.yaml
 .DS_Store
+node_modules/

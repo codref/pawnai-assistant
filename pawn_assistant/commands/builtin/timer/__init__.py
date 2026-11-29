@@ -133,7 +133,6 @@ class TimerCommand(Command):
     description = "Countdown timers with a spoken alert and an on-screen countdown."
     order = 20
     cancel_words = ("timer", "conto alla rovescia", "countdown", "sveglia")
-    assets = {"js": ("widget.js",), "css": ("widget.css",)}
 
     phrasing = {
         "it": {

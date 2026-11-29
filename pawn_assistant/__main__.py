@@ -210,20 +210,18 @@ def serve(
     """Start the wake loop and serve the HUD."""
     from pawn_assistant.config import load_settings
 
-    settings = load_settings(
-        config,
-        overrides={
-            "host": host,
-            "port": port,
-            "device": device,
-            "wake_threshold": wake_threshold,
-            "wake_model": wake_model,
-            "whisper_model": whisper_model,
-            "asr_language": language,
-            "debug_audio_dir": debug_audio,
-            "log_level": log_level,
-        },
-    )
+    overrides = {
+        "host": host,
+        "port": port,
+        "device": device,
+        "wake_threshold": wake_threshold,
+        "wake_model": wake_model,
+        "whisper_model": whisper_model,
+        "asr_language": language,
+        "debug_audio_dir": debug_audio,
+        "log_level": log_level,
+    }
+    settings = load_settings(config, overrides=overrides)
     logging.basicConfig(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -232,7 +230,7 @@ def serve(
         _apply_server_wake_model(settings)
     from pawn_assistant.server.app import create_app
 
-    application = create_app(settings)
+    application = create_app(settings, overrides=overrides)
     lang = settings.asr_language or "auto"
     console.print(
         f"[bold cyan]PAWN[/] listening — HUD at http://{settings.host}:{settings.port}/  "
@@ -453,6 +451,24 @@ def ask(
     elif active:
         console.print(f"[dim]{', '.join(active)} started — it only runs while `serve` is running[/]")
     router.registry.shutdown()
+
+
+@app.command("protocol-schema")
+def protocol_schema_cmd(
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write here instead of stdout"),
+) -> None:
+    """Print the HUD WebSocket protocol as JSON schema (source for the UI's types)."""
+    import json as _json
+
+    from pawn_assistant.server.protocol import protocol_schema
+
+    text = _json.dumps(protocol_schema(), indent=2, ensure_ascii=False) + "\n"
+    if output is None:
+        typer.echo(text, nl=False)
+    else:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text, encoding="utf-8")
+        console.print(f"wrote {output}")
 
 
 @app.command("say")

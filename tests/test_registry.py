@@ -110,16 +110,30 @@ def test_phrase_false_skips_llm():
     assert phraser.applies("timer.alert")
 
 
-def test_describe_and_assets():
+def test_describe_and_assets(tmp_path):
     reg = CommandRegistry(entry_points=False)
     info = {c["name"]: c for c in reg.describe()}
     assert info["core"]["core"] is True
     assert any(i["name"] == "radio.play" for i in info["radio"]["intents"])
-    assets = reg.assets()
-    assert "/plugins/timer/widget.js" in assets["js"]
-    assert reg.asset_path("timer", "widget.js").is_file()
-    assert reg.asset_path("timer", "__init__.py") is None  # not declared
-    assert reg.asset_path("timer", "../radio/widget.js") is None
+    # Built-in widgets are native in the HUD (ui/): no asset files to load.
+    assert reg.assets() == {"js": [], "css": []}
+
+    (tmp_path / "widget.js").write_text("// renderer", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("nope", encoding="utf-8")
+
+    class Widgety(Echo):
+        name = "widgety"
+        assets = {"js": ("widget.js",)}
+
+        @classmethod
+        def base_dir(cls):
+            return tmp_path
+
+    reg = CommandRegistry([CoreCommand, Widgety()])
+    assert reg.assets()["js"] == ["/plugins/widgety/widget.js"]
+    assert reg.asset_path("widgety", "widget.js") == (tmp_path / "widget.js").resolve()
+    assert reg.asset_path("widgety", "secret.txt") is None  # not declared
+    assert reg.asset_path("widgety", "../widget.js") is None
 
 
 def test_plugin_state(tmp_path):

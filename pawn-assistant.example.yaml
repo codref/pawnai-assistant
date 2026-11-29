@@ -6,6 +6,9 @@ server:
   host: 127.0.0.1
   port: 8787
   log_level: INFO
+  # Browser origins allowed on the HUD WebSocket besides loopback on this port
+  # (anything else is refused: a web page must not drive PAWN).
+  # allowed_origins: ["http://192.168.1.20:8787"]
 
 audio:
   # sounddevice input index from `pawn-assistant list-devices` / `probe`.
@@ -221,7 +224,10 @@ beep:
   volume: 0.25
 
 hud:
+  # Meter rate while PAWN is awake, or for a client that asks for it (diagnostics open).
   meter_hz: 20.0
+  # Meter rate for the other clients while PAWN is IDLE.
+  idle_meter_hz: 2.0
 
 debug:
   # Directory for wake_*/utt_*/near_miss_* WAVs. null = disabled.

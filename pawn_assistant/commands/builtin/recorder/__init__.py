@@ -1,0 +1,239 @@
+"""Recorder plugin: drive ``pawnai-recorder serve`` by voice and from the HUD.
+
+Voice: "inizia a registrare", "ferma la registrazione", "aggiungi una nota …",
+"fai uno screenshot", "stai registrando?". The HUD gets a live ``recorder`` status
+(REC chip, orb ring) from :class:`RecorderRelay` and a session window while a take
+runs. Config: ``commands.recorder`` (url, token, enabled).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from typing import Any, Optional
+
+from pawn_assistant.commands.base import SLOT_STR, Command, CommandContext, intent
+from pawn_assistant.commands.text import FastMatch
+
+from .client import RecorderClient, RecorderError
+from .relay import RecorderRelay
+
+logger = logging.getLogger(__name__)
+
+WINDOW_LINGER_S = 6.0
+_NOTE_RE = re.compile(
+    r"^(?:aggiungi (?:una )?nota|prendi nota|annota|segna|nota|add (?:a )?note|take (?:a )?note|note)"
+    r"(?: che| di| che dice)?[ :]+(?P<text>.+)$"
+)
+
+
+def _clock(seconds: float, lang: str) -> str:
+    s = int(round(seconds))
+    h, m = divmod(s // 60, 60)
+    if lang == "it":
+        if h:
+            return f"{h} ore e {m} minuti" if m else f"{h} ore"
+        return f"{m} minuti" if m else f"{s % 60} secondi"
+    if h:
+        return f"{h} hours {m} minutes" if m else f"{h} hours"
+    return f"{m} minutes" if m else f"{s % 60} seconds"
+
+
+class RecorderCommand(Command):
+    name = "recorder"
+    title = "Recorder"
+    description = "Session recording with pawnai-recorder: start and stop takes, notes, screenshots."
+    order = 80  # after the everyday intents: keeps their prompt neighbourhood unchanged
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.client = RecorderClient()
+        self.relay: Optional[RecorderRelay] = None
+        self.enabled = True
+        self._closer: Optional[threading.Timer] = None
+
+    # ------------------------------------------------------------------ lifecycle
+
+    def configure(self, cfg: dict[str, Any]) -> None:
+        super().configure(cfg)
+        self.client = RecorderClient(
+            str(self.config.get("url") or "http://127.0.0.1:8765"),
+            str(self.config.get("token") or ""),
+        )
+        self.enabled = bool(self.config.get("enabled", True))
+
+    def setup(self, ctx: CommandContext) -> None:
+        if not self.enabled:
+            return
+        # Late-bound: the loop wires ctx.ui.emit to the HUD socket.
+        self.relay = RecorderRelay(self.client, lambda p: ctx.ui.emit(p), on_change=self._on_change)
+        self.relay.start()
+
+    def shutdown(self) -> None:
+        if self.relay is not None:
+            self.relay.stop()
+
+    @property
+    def status(self) -> dict[str, Any]:
+        return self.relay.status if self.relay is not None else {"reachable": False, "recording": False, "disabled": True}
+
+    # ------------------------------------------------------------------ HUD window
+
+    def _on_change(self, status: dict[str, Any], events: list[dict[str, Any]]) -> None:
+        ctx = self.ctx
+        if ctx is None:
+            return
+        wid = self.widget_id("session")
+        names = {e["name"] for e in events}
+        if status.get("recording"):
+            if self._closer is not None:
+                self._closer.cancel()
+                self._closer = None
+            if "session_started" in names or not ctx.ui.is_open(wid):
+                ctx.ui.open(wid, "recorder", command=self.name, title="REC", anchor="bl", data=status)
+                self.mark_active()
+            else:
+                ctx.ui.update(wid, status)
+        elif "session_stopped" in names and ctx.ui.is_open(wid):
+            ctx.ui.update(wid, status)
+            self._closer = threading.Timer(WINDOW_LINGER_S, ctx.ui.close, args=(wid,))
+            self._closer.daemon = True
+            self._closer.start()
+
+    def on_ui_action(self, widget_id: str, action: str, data: dict[str, Any]) -> None:
+        try:
+            if action == "stop":
+                self.client.stop()
+            elif action == "flush":
+                self.client.flush()
+            elif action == "note" and str(data.get("text") or "").strip():
+                self.client.note(str(data["text"]).strip())
+            elif action == "screenshot":
+                self.client.screenshot()
+            elif action == "close" and self.ctx is not None:
+                self.ctx.ui.close(widget_id)
+        except RecorderError as exc:
+            logger.warning("recorder %s: %s", action, exc.message)
+            if self.ctx is not None:
+                self.ctx.ui.emit({"type": "recorder", "op": "event", "name": "error", "message": exc.message})
+
+    # ------------------------------------------------------------------ matching
+
+    def fast_match(self, norm: str) -> Optional[FastMatch]:
+        m = _NOTE_RE.match(norm)
+        if m and m.group("text").strip():
+            return FastMatch("recording.note", {"text": m.group("text").strip()}, 1.0)
+        return None
+
+    def _fail(self, exc: RecorderError, ctx: CommandContext) -> str:
+        if exc.status == 0:
+            return ctx.t("Il registratore non risponde.", "The recorder is not responding.")
+        if exc.status == 401:
+            return ctx.t("Il registratore rifiuta il token.", "The recorder rejected the token.")
+        return ctx.t(f"Il registratore dice: {exc.message}.", f"The recorder says: {exc.message}.")
+
+    # ------------------------------------------------------------------ intents
+
+    @intent(
+        "recording.start",
+        "the user wants to start recording the meeting",
+        examples=(
+            "inizia a registrare",
+            "inizia la registrazione",
+            "avvia la registrazione",
+            "registra la riunione",
+            "start recording",
+        ),
+    )
+    def start(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        try:
+            self.client.start()
+        except RecorderError as exc:
+            if exc.status == 409:
+                return ctx.t("Sto già registrando.", "I'm already recording.")
+            return self._fail(exc, ctx)
+        self.mark_active()
+        return ctx.t("Registrazione avviata.", "Recording started.")
+
+    @intent(
+        "recording.stop",
+        "the user wants to stop the recording",
+        examples=(
+            "ferma la registrazione",
+            "stop alla registrazione",
+            "smetti di registrare",
+            "termina la registrazione",
+            "stop recording",
+        ),
+    )
+    def stop(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        try:
+            snap = self.client.stop()
+        except RecorderError as exc:
+            if exc.status == 409:
+                return ctx.t("Non sto registrando.", "I'm not recording.")
+            return self._fail(exc, ctx)
+        took = _clock(float(snap.get("elapsed_sec") or 0.0), ctx.lang)
+        return ctx.t(f"Registrazione fermata dopo {took}.", f"Recording stopped after {took}.")
+
+    @intent(
+        "recording.flush",
+        "the user wants to upload the recording so far, without stopping",
+        examples=("salva la registrazione", "invia il blocco registrato", "carica quello che hai registrato", "flush the recording"),
+    )
+    def flush(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        try:
+            self.client.flush()
+        except RecorderError as exc:
+            if exc.status == 409:
+                return ctx.t("Non c'è niente da salvare.", "There's nothing to save.")
+            return self._fail(exc, ctx)
+        return ctx.t("Blocco salvato e in caricamento.", "Chunk saved and uploading.")
+
+    @intent(
+        "recording.note",
+        "the user dictates a note for the recording",
+        slots={"text": SLOT_STR},
+        examples=("aggiungi una nota", "prendi nota", "add a note"),
+        fewshot=(("aggiungi una nota: chiamare Marco domani", {"text": "chiamare Marco domani"}),),
+        phrase=False,
+    )
+    def note(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        text = str(slots.get("text") or "").strip()
+        if not text:
+            return ctx.t("Cosa devo annotare?", "What should I note?")
+        try:
+            self.client.note(text)
+        except RecorderError as exc:
+            if exc.status == 409:
+                return ctx.t("Non sto registrando: niente nota.", "I'm not recording, so no note.")
+            return self._fail(exc, ctx)
+        return ctx.t("Nota aggiunta.", "Note added.")
+
+    @intent(
+        "recording.screenshot",
+        "the user wants a screenshot for the recording",
+        examples=("fai uno screenshot", "cattura lo schermo", "screenshot", "take a screenshot"),
+    )
+    def screenshot(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        try:
+            self.client.screenshot()
+        except RecorderError as exc:
+            return self._fail(exc, ctx)
+        return ctx.t("Screenshot fatto.", "Screenshot taken.")
+
+    @intent(
+        "recording.status",
+        "the user asks if a recording is running",
+        examples=("stai registrando", "da quanto stai registrando", "sei in registrazione", "are you recording"),
+    )
+    def status_intent(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        try:
+            snap = self.client.status()
+        except RecorderError as exc:
+            return self._fail(exc, ctx)
+        if not snap.get("recording"):
+            return ctx.t("No, non sto registrando.", "No, I'm not recording.")
+        took = _clock(float(snap.get("elapsed_sec") or 0.0), ctx.lang)
+        return ctx.t(f"Sì, registro da {took}.", f"Yes, recording for {took}.")

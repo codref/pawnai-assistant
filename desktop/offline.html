@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>PAWN offline</title>
+<style>
+  html, body { margin: 0; height: 100%; background: radial-gradient(ellipse at 30% 20%, #0d1a24 0%, #05080c 55%); color: #c8e8ef; font-family: "Share Tech Mono", ui-monospace, monospace; }
+  main { height: 100%; display: grid; place-content: center; gap: 1rem; text-align: center; padding: 1rem; }
+  h1 { margin: 0; font-size: 3rem; letter-spacing: 0.2em; color: #3de7ff; text-shadow: 0 0 24px rgba(61,231,255,.35); }
+  .chip { justify-self: center; padding: .35rem .9rem; border: 1px solid #ff3d6e; color: #ff3d6e; letter-spacing: .25em; animation: pulse 1.2s steps(2, jump-none) infinite; }
+  p { margin: 0; color: #6a8a94; font-size: .85rem; max-width: 34rem; line-height: 1.5; }
+  code { color: #3de7ff; }
+  .row { display: flex; gap: .5rem; justify-content: center; flex-wrap: wrap; }
+  button { font: inherit; font-size: .75rem; letter-spacing: .18em; text-transform: uppercase; padding: .45rem .9rem; color: #3de7ff; background: #061018; border: 1px solid #1a6a78; cursor: pointer; }
+  button:hover { border-color: #3de7ff; }
+  #svc { font-size: .75rem; color: #6a8a94; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .chip { animation: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>PAWN</h1>
+  <div class="chip">OFFLINE</div>
+  <p>The assistant at <code id="url"></code> is not answering. Start it with <code>make run</code>, or as a service below. This page switches to the HUD by itself as soon as it answers.</p>
+  <div class="row" id="actions" hidden>
+    <button data-svc="assistant">Start assistant</button>
+    <button data-svc="recorder">Start recorder</button>
+  </div>
+  <div id="svc"></div>
+</main>
+<script>
+  const q = new URLSearchParams(location.search);
+  document.getElementById("url").textContent = q.get("hud") || "";
+  const d = window.pawnDesktop;
+  async function refresh() {
+    if (!d) return;
+    const st = await d.serviceStatus();
+    document.getElementById("svc").textContent = Object.entries(st).map(([k, v]) => `${k}: ${v}`).join(" · ");
+  }
+  if (d) {
+    document.getElementById("actions").hidden = false;
+    for (const b of document.querySelectorAll("[data-svc]")) {
+      b.addEventListener("click", async () => {
+        document.getElementById("svc").textContent = "starting…";
+        await d.serviceAction(b.dataset.svc, "start");
+        refresh();
+      });
+    }
+    refresh();
+  }
+</script>
+</body>
+</html>

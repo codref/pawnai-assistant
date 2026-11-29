@@ -1,0 +1,170 @@
+"""Every key of pawn-assistant.example.yaml, as the settings UI shows it.
+
+``apply="live"`` only for settings the wake loop reads on each use (see
+``pipeline/loop.py``); everything else needs a restart of ``serve``.
+"""
+
+from __future__ import annotations
+
+from pawn_assistant.config import Settings
+
+from .spec import Field as F
+from .spec import Schema, Section
+
+LANGS = ("it", "en", "fr", "de", "es", "pt", "nl")
+_PROMPT = Settings.asr_initial_prompt
+WHISPER = ("tiny", "base", "small", "medium", "large-v3")
+
+SCHEMA = Schema(
+    "assistant",
+    (
+        # ------------------------------------------------------------------ listening
+        Section("audio", "Microphone", group="Listening", fields=(
+            F("device", "device", None, "Input device from the list (index or name). Unset = auto: pulse → sysdefault → hw, skipping silent sources.", nullable=True, null_label="auto", widget="audio-device"),
+            F("gain_percent", "float", None, "Mixer gain in % of its range on ALSA hw devices (the HUD knob drives the same control). Unset = leave the mixer alone.", nullable=True, null_label="unchanged", min=0, max=100, step=1, unit="%"),
+            F("software_gain_db", "float", 0.0, "Software gain on non-ALSA devices.", min=-30, max=30, step=0.5, unit="dB"),
+            F("gain_control", "str", "Capture", "ALSA mixer control the gain applies to.", advanced=True),
+            F("sample_rate", "int", 16000, "Capture rate. The wake and VAD models expect 16 kHz.", min=8000, max=48000, unit="Hz", advanced=True),
+            F("channels", "int", 1, "Capture channels.", min=1, max=2, advanced=True),
+            F("frame_samples", "int", 1280, "openWakeWord frame size (80 ms at 16 kHz).", min=160, max=4800, advanced=True),
+        )),
+        Section("wake", "Wake word", group="Listening", fields=(
+            F("model", "enum", "hey_jarvis", "Stock model or a path to a trained .onnx (wake-train project).", options=("hey_jarvis", "hey_mycroft", "alexa", "hey_rhasspy"), free=True, widget="path"),
+            F("threshold", "float", 0.4, "Wake score that triggers PAWN. Watch the live score while you tune it.", apply="live", min=0.05, max=0.99, step=0.01, widget="wake-threshold"),
+            F("stir_threshold", "float", 0.2, "HUD \"stirring\" band below the threshold.", apply="live", min=0, max=0.99, step=0.01),
+            F("beep_mute_ms", "int", 600, "Ignore the wake word this long after the beep / after a turn.", apply="live", min=0, max=5000, step=50, unit="ms"),
+            F("debounce_ms", "int", 1200, "Minimum gap between two wakes.", apply="live", min=0, max=10000, step=100, unit="ms"),
+            F("harvest", "enum", "auto", "Keep each live wake's 2 s clip for wake-train review: auto = only with a wake-train model, or a folder path.", options=("auto", True, False), free=True),
+            F("harvest_max", "int", 500, "Newest clips kept per label.", min=10, max=100000, advanced=True),
+            F("auto_update", "bool", False, "Run pawn-server's published wake model and threshold (needs `device register`)."),
+        )),
+        Section("vad", "Voice activity", group="Listening", help="When an utterance starts and ends.", fields=(
+            F("threshold", "float", 0.45, "Silero speech probability.", apply="live", min=0.05, max=0.95, step=0.01),
+            F("energy_speech_db", "float", -28.0, "Peak level that can start an utterance when Silero is shy. Raise toward -25 on hot mics.", apply="live", min=-80, max=0, step=1, unit="dBFS"),
+            F("silence_end_ms", "int", 900, "Trailing silence that ends your turn. 800–1000 feels calm.", apply="live", min=200, max=5000, step=50, unit="ms"),
+            F("max_utterance_ms", "int", 10000, "Longest listen window.", apply="live", min=1000, max=60000, step=500, unit="ms"),
+            F("speech_wait_ms", "int", 8000, "Give up if nothing is said after the wake.", apply="live", min=1000, max=30000, step=500, unit="ms"),
+            F("speech_start_ms", "int", 240, "Speech needed before the start latches (filters the wake word's echo).", apply="live", min=0, max=2000, step=20, unit="ms"),
+            F("min_speech_ms", "int", 400, "Speech needed before silence can end the turn.", apply="live", min=0, max=5000, step=50, unit="ms"),
+            F("post_wake_arm_ms", "int", 400, "After the beep, ignore the energy fallback this long.", apply="live", min=0, max=3000, step=50, unit="ms"),
+            F("head_trim_ms", "int", 400, "Cut from the head of each utterance (beep leakage).", apply="live", min=0, max=2000, step=50, unit="ms"),
+        )),
+        Section("barge_in", "Barge-in", group="Listening", help="Say the wake word while PAWN talks to cut it off.", fields=(
+            F("enabled", "bool", True, "Allow cutting PAWN off."),
+            F("threshold", "float", None, "Wake score needed while PAWN speaks. Unset = wake threshold + 0.1.", apply="live", nullable=True, null_label="wake + 0.1", min=0.05, max=0.99, step=0.01),
+            F("frames", "int", 2, "Consecutive 80 ms frames over the threshold.", apply="live", min=1, max=10),
+            F("arm_ms", "int", 300, "Ignore the first part of each reply.", apply="live", min=0, max=3000, step=50, unit="ms"),
+            F("require_aec", "bool", True, "Off without echo cancellation (PAWN's own voice would reach the wake model)."),
+        )),
+        Section("aec", "Echo cancellation", group="Listening", help="PipeWire module-echo-cancel: PAWN hears the wake word over its own voice and the radio. Check with `pawn-assistant aec check`.", fields=(
+            F("enabled", "bool", False, "Capture from the echo-cancelled source (audio.device is then ignored)."),
+            F("method", "enum", "webrtc", "webrtc, or null for a passthrough A/B.", options=("webrtc", "null")),
+            F("source_master", "str", None, "Mic source (default: the default mic).", nullable=True, null_label="default", advanced=True),
+            F("sink_master", "str", None, "Output sink (default: the default sink).", nullable=True, null_label="default", advanced=True),
+            F("aec_args", "str", None, "Extra module arguments.", nullable=True, null_label="none", advanced=True),
+            F("keep_loaded", "bool", False, "Leave the module loaded when PAWN exits.", advanced=True),
+        )),
+        Section("beep", "Beep", group="Listening", fields=(
+            F("freq_hz", "float", 880.0, "Tone.", apply="live", min=200, max=4000, step=10, unit="Hz"),
+            F("duration_ms", "int", 120, "Length.", apply="live", min=20, max=1000, step=10, unit="ms"),
+            F("volume", "float", 0.25, "Loudness.", apply="live", min=0, max=1, step=0.01),
+        )),
+        # ------------------------------------------------------------------ understanding
+        Section("asr", "Speech recognition", group="Understanding", fields=(
+            F("engine", "enum", "whisper", "whisper decodes after you stop; zipformer streams partials while you talk.", options=("whisper", "zipformer")),
+            F("model", "enum", "small", "faster-whisper size. base/small are slower on CPU but much better on short Italian commands.", options=WHISPER, free=True),
+            F("language", "enum", None, "Language to transcribe. Auto-detection is messy on short commands.", options=LANGS, free=True, nullable=True, null_label="auto"),
+            F("compute_type", "enum", "int8", "Quantization.", options=("int8", "int8_float32", "float32"), advanced=True),
+            F("idle_unload_s", "float", 60.0, "Unload Whisper after idle. 0 = keep loaded.", min=0, max=86400, step=10, unit="s"),
+            F("initial_prompt", "text", _PROMPT, "Biases decoding toward your commands. Empty = off."),
+            F("vad_filter", "bool", True, "faster-whisper's own speech filter.", advanced=True),
+        )),
+        Section("asr.streaming", "Streaming ASR (zipformer)", group="Understanding", fields=(
+            F("model_dir", "str", "~/.local/share/pawn-assistant/zipformer-it", "sherpa-onnx online transducer folder.", widget="path"),
+            F("threads", "int", 2, "Decoder threads.", min=1, max=16),
+            F("silence_end_ms", "int", 600, "Shorter end-of-speech wait: the transcript is already done.", min=200, max=5000, step=50, unit="ms"),
+            F("fallback_whisper", "bool", True, "Empty streaming result → Whisper decodes the same audio."),
+            F("hotwords_file", "str", None, "One command phrase per line (beam search).", nullable=True, null_label="none", widget="path", advanced=True),
+            F("idle_unload_s", "float", 300, "Unload after idle. 0 = keep loaded.", min=0, max=86400, step=10, unit="s"),
+        )),
+        Section("intent", "Intents", group="Understanding", help="Fast-path phrase match first; the local LLM only runs on a miss.", fields=(
+            F("enabled", "bool", True, "Use the local intent LLM."),
+            F("model", "enum", "qwen2.5-1.5b", "1.5b: ~1 GB, good Italian. 0.5b: ~0.4 GB, faster. Or a path to any instruct .gguf.", options=("qwen2.5-1.5b", "qwen2.5-0.5b"), free=True),
+            F("threads", "int", 4, "llama.cpp threads: use physical cores.", min=1, max=32),
+            F("idle_unload_s", "float", 300, "Unload after idle (the prompt cache survives). 0 = keep loaded.", min=0, max=86400, step=10, unit="s"),
+            F("fastpath_ratio", "float", 0.85, "Phrase similarity needed to skip the LLM.", min=0.5, max=1, step=0.01),
+            F("reply_language", "enum", "it", "Language of replies.", options=("it", "en")),
+        )),
+        Section("phrase", "Reply phrasing", group="Understanding", help="The intent LLM rewords canned replies; numbers and dates are checked, failures fall back to the original.", fields=(
+            F("enabled", "bool", True, "Reword replies (needs intents)."),
+            F("persona", "text", "", "Persona for the rewording prompt. Empty = built-in dry HUD voice."),
+            F("temperature", "float", 0.6, "Higher = more varied; the 1.5B model gets odd above ~0.7.", min=0, max=1.5, step=0.05),
+            F("top_p", "float", 0.95, "Nucleus sampling.", min=0.1, max=1, step=0.01, advanced=True),
+            F("max_tokens", "int", 60, "Reply length cap.", min=10, max=400, advanced=True),
+            F("max_sentences", "int", 2, "Sentences kept.", min=1, max=6),
+            F("first_sentence_timeout_s", "float", 2.5, "Wait for the first sentence before falling back.", min=0.5, max=20, step=0.5, unit="s"),
+            F("intents", "list", "all", "Intents to reword: all, or a list (radio.* is never reworded).", options=("all",)),
+        )),
+        # ------------------------------------------------------------------ speaking
+        Section("tts", "Voice", group="Speaking", fields=(
+            F("enabled", "bool", True, "Speak replies (Piper, local)."),
+            F("voice", "str", "it_IT-paola-medium", "Piper voice id (downloaded on first use) or a .onnx path.", widget="voice"),
+            F("length_scale", "float", 1.0, ">1 slower, <1 faster.", min=0.5, max=2, step=0.05),
+            F("volume", "float", 1.0, "Loudness.", min=0, max=2, step=0.05),
+            F("speaker_id", "int", None, "Multi-speaker voices only.", nullable=True, null_label="default", min=0, max=1000, advanced=True),
+            F("idle_unload_s", "float", 300, "Unload after idle. 0 = keep loaded.", min=0, max=86400, step=10, unit="s"),
+        )),
+        # ------------------------------------------------------------------ commands
+        Section("commands", "Command modules", group="Commands", help="HUD → MODULES toggles override `disabled` and are saved in the state file.", fields=(
+            F("disabled", "list", [], "Modules off by default (core cannot be disabled).", widget="commands"),
+            F("state_file", "str", None, "Runtime toggles and plugin state. Unset = ~/.local/state/pawn-assistant/commands.json.", nullable=True, null_label="default", widget="path", advanced=True),
+        )),
+        Section("commands.radio", "Web radio", group="Commands", fields=(
+            F("presets", "map", {}, "Spoken name → TuneIn guide id (the s… id in a tunein.com URL), for stations search ranks badly."),
+            F("default_station", "str", None, "Played by \"accendi la radio\" before any station was played.", nullable=True, null_label="none"),
+            F("prefer", "list", [], "Rank search hits whose language/location contain one of these first."),
+            F("volume", "int", 70, "mpv volume.", min=0, max=100),
+            F("duck_volume", "int", 12, "Volume while PAWN listens, thinks or speaks.", min=0, max=100),
+            F("duck_ramp_ms", "int", 300, "Ducking fade.", min=0, max=3000, step=50, unit="ms"),
+        )),
+        Section("commands.pawn", "Pawn agent", group="Commands", help="\"Parliamo\" starts a conversation with the pawn agent on pawn-server.", fields=(
+            F("server_url", "str", "", "pawn-server base URL."),
+            F("token", "secret", "", "pawn-server api.token (Bearer)."),
+            F("unlock_code", "secret", "", "Keypad code for full agent access (\"sblocca le sessioni\")."),
+            F("unlock_max_minutes", "int", 15, "Full access ends after this.", min=1, max=480, unit="min"),
+            F("lockout_s", "int", 60, "Keypad disabled after 3 wrong codes.", min=0, max=3600, unit="s"),
+            F("timeout_s", "int", 90, "Per agent turn.", min=5, max=600, unit="s"),
+            F("followup_timeout_s", "int", 8, "Silence after a reply that ends the conversation.", min=1, max=60, unit="s"),
+            F("thinking_cue_s", "int", 4, "Soft blip while pawn is still thinking.", min=0, max=60, unit="s"),
+            F("link_device", "bool", True, "Turns carry this laptop's device id (handover, phone unlock)."),
+        )),
+        Section("commands.device", "Device link", group="Commands", help="Runs commands pawn-server sends and reports presence. Identity comes from `device register`; these override it.", fields=(
+            F("server_url", "str", None, "Override the registered server.", nullable=True, null_label="registered"),
+            F("device_id", "str", None, "Override the registered id.", nullable=True, null_label="registered", advanced=True),
+            F("device_token", "secret", "", "Override the registered token.", advanced=True),
+            F("idle_after_s", "int", 300, "No wake for this long → presence idle.", min=30, max=86400, unit="s"),
+            F("heartbeat_s", "int", 120, "Presence heartbeat.", min=10, max=3600, unit="s"),
+        )),
+        Section("commands.recorder", "Recorder", group="Commands", help="pawnai-recorder serve, driven by voice and by the HUD.", fields=(
+            F("url", "str", "http://127.0.0.1:8765", "Recorder API base URL."),
+            F("token", "secret", "", "The recorder's api.token, if it sets one."),
+            F("enabled", "bool", True, "Show the recorder in the HUD and accept recording intents."),
+        )),
+        # ------------------------------------------------------------------ system
+        Section("server", "HUD server", group="System", fields=(
+            F("host", "str", "127.0.0.1", "Bind address. Keep loopback unless you add allowed origins."),
+            F("port", "int", 8787, "HUD port.", min=1, max=65535),
+            F("log_level", "enum", "INFO", "Logging.", options=("DEBUG", "INFO", "WARNING", "ERROR")),
+            F("allowed_origins", "list", [], "Browser origins allowed besides loopback, e.g. http://192.168.1.20:8787.", advanced=True),
+        )),
+        Section("hud", "HUD", group="System", fields=(
+            F("meter_hz", "float", 20.0, "Meter rate while PAWN is awake or diagnostics are open (the real ceiling is 12.5 Hz).", apply="live", min=1, max=50, step=1, unit="Hz"),
+            F("idle_meter_hz", "float", 2.0, "Meter rate for other clients while PAWN is idle.", apply="live", min=0.2, max=20, step=0.2, unit="Hz"),
+        )),
+        Section("debug", "Debug", group="System", fields=(
+            F("audio_dir", "str", None, "Folder for wake_*/utt_*/near_miss_* WAVs. Unset = off.", nullable=True, null_label="off", widget="path"),
+            F("preroll_s", "float", 8.0, "Audio kept before each dump.", min=1, max=60, step=1, unit="s"),
+            F("wake_score_dump", "float", 0.25, "Dump a near-miss when the wake score crosses this.", apply="live", min=0, max=1, step=0.01),
+        )),
+    ),
+)
