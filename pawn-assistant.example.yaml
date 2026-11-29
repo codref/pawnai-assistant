@@ -195,20 +195,82 @@ commands:
     idle_after_s: 300   # no wake for this long → presence "idle"
     heartbeat_s: 120
   recorder:
-    # Session recording ("inizia a registrare", HUD REC, tray). Runs inside
-    # `serve`: no separate pawnai-recorder process. Give it a different input
-    # than the wake mic's ALSA hw device (e.g. `pulse`) in the recorder YAML.
+    # Session recording ("inizia a registrare", HUD REC, tray). The recorder
+    # runs inside `serve`; its settings are the top-level `recorder:` section.
     enabled: true
     mode: embedded   # remote = follow an external `pawnai-recorder serve` at url
-    # Recorder YAML (copy pawn-recorder.example.yaml). Unset = ./pawn-recorder.yaml,
-    # else ~/.config/pawn-assistant/recorder.yaml. A relative output_dir in it
-    # resolves next to that file.
-    # config: pawn-recorder.yaml
-    # Loopback API for other local clients (the Obsidian plugin). "" = off.
-    bind: 127.0.0.1:8765
     # remote mode only:
     # url: http://127.0.0.1:8765
     # token: ""
+
+
+# ── Recorder ────────────────────────────────────────────────────────────────
+# Settings of the recorder `serve` hosts (formerly .pawnai-recorder.yml). They
+# apply from the next take: after a save the recorder reloads by itself as soon
+# as no take is running. Import an old file with
+#   pawn-assistant recorder-import ../pawnai-recorder/.pawnai-recorder.yml
+recorder:
+  recording:
+    # Give the recorder a different input than the wake mic's ALSA hw device:
+    # it records from the default source (pulse / PipeWire).
+    rate: 16000
+    chunk: 16000
+    channel: 1
+    chunk_size: 120          # seconds per chunk (each is uploaded and queued)
+    file_extension: "flac"   # flac | wav | mp3 | ogg
+    # Relative = next to this file.
+    output_dir: "audio/"
+    sample_width: 2
+    # File names: {ts} (shaped by datetime_format) and {device_id}, e.g.
+    #   "{ts}" -> 231015143022_01.flac, "{ts}_dev{device_id}" -> 231015143022_dev3_01.flac
+    timestamp_format: "{ts}"
+    datetime_format: "%y%m%d%H%M%S"
+
+  # S3-compatible bucket the chunks and screenshots go to. Empty = keep them local.
+  s3:
+    bucket: ""
+    endpoint_url: ""
+    access_key: ""
+    secret_key: ""
+    region: "us-east-1"
+    prefix: "conversations"
+    verify_ssl: true
+    path_style: true
+
+  # PawnQueue jobs (transcription, diarization, analysis); needs s3.
+  queue:
+    enabled: false
+    topic: audio-chunks
+    producer_name: pawnai-recorder
+    transcribe_diarize:
+      # end_of_session: one job with all chunks when the take stops (chain
+      # agent runs once). per_chunk: one job per uploaded chunk (live
+      # transcript in the vault); stop sends one finalize message.
+      mode: end_of_session
+      threshold: 0.2              # speaker-change sensitivity (lower = more segments)
+      cross_file_threshold: 0.2   # speaker matching across chunks
+      device: cpu                 # cpu | cuda | mps (on the worker)
+    # Published once per take after all chunks are uploaded; omit to skip.
+    analyze:
+      mode: summary   # summary | action-items | transcript | qa
+      model: gpt-4o
+
+  log:
+    # JSONL log inside output_dir: session start/end, chunks, notes, screenshots.
+    file: "recordings.jsonl"
+
+  # Loopback API for other local clients (the Obsidian plugin). bind "" = off;
+  # empty token = any client on 127.0.0.1.
+  api:
+    bind: 127.0.0.1:8765
+    token: ""
+
+  # Screenshots (POST /sessions/screenshot, "fai uno screenshot"):
+  # screenshot_output is a Wayland output name (DP-1) or a monitor index;
+  # unset = whole desktop in a graphical session, false = off.
+  # desktop:
+  #   screenshot_output: DP-1
+  #   screenshot_every: 0   # periodic, seconds; 0 = off
 
 aec:
   # Echo cancellation via PipeWire module-echo-cancel (WebRTC). PAWN records

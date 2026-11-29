@@ -5,11 +5,13 @@ and its control plane (:class:`~pawnai_recorder.server.service.RecorderService`)
 
 * a ``pawn-recorder-audio`` thread that opens and closes PortAudio (the session's
   audio owner, the job the main thread does in ``pawnai-recorder serve``);
-* the loopback HTTP API on ``commands.recorder.bind`` (default 127.0.0.1:8765) so
+* the loopback HTTP API on ``recorder.api.bind`` (default 127.0.0.1:8765) so
   the Obsidian plugin and other local clients keep working unchanged.
 
-Saving the recorder settings asks for a restart; here the host reloads itself
-(new session, new listener) as soon as no take is running, without restarting PAWN.
+Its settings are the ``recorder:`` section of PAWN's own YAML (same shape as the old
+``.pawnai-recorder.yml``), edited from the PAWN settings UI like everything else.
+After a save touching ``recorder.*`` the host reloads itself (new session, new
+listener) as soon as no take is running, without restarting PAWN.
 
 :class:`LocalRecorderClient` has the same surface as the HTTP
 :class:`~.client.RecorderClient`, so the relay, the voice intents and the HUD routes
@@ -29,25 +31,28 @@ from .client import RecorderError
 logger = logging.getLogger(__name__)
 
 DEFAULT_BIND = "127.0.0.1:8765"
-CONFIG_CANDIDATES = (
-    Path("pawn-recorder.yaml"),
-    Path("~/.config/pawn-assistant/recorder.yaml"),
-)
+SECTION = "recorder"  # top-level key in PAWN's YAML
 
 
-def resolve_config(path: Optional[str]) -> Path:
-    """``commands.recorder.config``, else ``./pawn-recorder.yaml``, else ``~/.config/pawn-assistant/recorder.yaml``.
+def load_section(settings_path: Optional[Path]) -> dict[str, Any]:
+    """The ``recorder:`` mapping of PAWN's YAML (empty when the file or key is missing)."""
+    if settings_path is None:
+        return {}
+    path = Path(os.path.expanduser(str(settings_path)))
+    if not path.is_file():
+        return {}
+    import yaml
 
-    The first candidate that exists wins. With nothing found, the user-level path is
-    returned (the settings UI creates it on first save).
-    """
-    if path:
-        return Path(os.path.expanduser(str(path))).resolve()
-    for cand in CONFIG_CANDIDATES:
-        full = Path(os.path.expanduser(str(cand)))
-        if full.is_file():
-            return full.resolve()
-    return Path(os.path.expanduser(str(CONFIG_CANDIDATES[-1])))
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    section = data.get(SECTION) if isinstance(data, dict) else None
+    return dict(section) if isinstance(section, dict) else {}
+
+
+def api_settings(section: dict[str, Any]) -> tuple[str, str]:
+    """``(bind, token)`` of the loopback API from a ``recorder:`` mapping."""
+    api = section.get("api") if isinstance(section.get("api"), dict) else {}
+    bind = api.get("bind", DEFAULT_BIND)
+    return ("" if bind in (None, False) else str(bind)), str(api.get("token") or "")
 
 
 _loguru_bridged = False
@@ -79,12 +84,13 @@ def bridge_loguru(level: str = "WARNING") -> None:
 class RecorderHost:
     """Build, run and reload the in-process recorder."""
 
-    def __init__(self, config_path: Path, bind: str = DEFAULT_BIND) -> None:
-        self.config_path = Path(config_path)
-        self.bind = bind or ""
+    def __init__(self, settings_path: Optional[Path]) -> None:
+        # PAWN's YAML; the ``recorder:`` section is re-read on every (re)build.
+        self.settings_path = Path(os.path.expanduser(str(settings_path))) if settings_path else None
+        self.bind = ""
         self.session: Any = None
         self.service: Any = None
-        self.settings: Any = None
+        self._reload = threading.Event()
         self._httpd: Any = None
         self._stop = threading.Event()  # whole host
         self._gen_stop = threading.Event()  # current generation (reload ends its event streams)
@@ -110,26 +116,37 @@ class RecorderHost:
     def ready(self) -> bool:
         return self.service is not None
 
+    def request_reload(self) -> None:
+        """Rebuild from the YAML once no take is running (after a settings save)."""
+        self._reload.set()
+
+    @property
+    def reload_pending(self) -> bool:
+        return self._reload.is_set()
+
     def _build(self) -> None:
         """New session + service + listener from the YAML. Runs on the audio thread."""
         from pawnai_recorder.core.config import AppConfig
         from pawnai_recorder.server.runtime import build_session
         from pawnai_recorder.server.service import RecorderService
-        from pawnai_recorder.server.settings import RecorderSettings
 
-        cfg = AppConfig(self.config_path) if self.config_path.is_file() else AppConfig()
-        if not self.config_path.is_file():
-            logger.warning("recorder: no config at %s, using defaults", self.config_path)
+        self._reload.clear()
+        section = load_section(self.settings_path)
+        base = self.settings_path.parent if self.settings_path is not None else None
+        cfg = AppConfig.from_mapping(section, base_dir=base)
+        if not section:
+            logger.warning("recorder: no `%s:` section in %s, using defaults", SECTION, self.settings_path)
         session = build_session(cfg)
         session.bind_audio_thread()
         session.request_quit = None
-        settings = RecorderSettings(self.config_path, is_recording=lambda: session.is_recording)
-        service = RecorderService(session, cfg.get_log_path(cfg.get_output_dir()), settings=settings)
+        # Config editing goes through PAWN's settings UI, not the loopback /config routes.
+        service = RecorderService(session, cfg.get_log_path(cfg.get_output_dir()))
         with self._lock:
-            self.session, self.service, self.settings = session, service, settings
+            self.session, self.service = session, service
             self._gen_stop = threading.Event()
-        self._open_listener(cfg.get_api_token())
-        logger.info("recorder ready (config %s, audio in %s)", self.config_path, cfg.get_output_dir())
+        self.bind, token = api_settings(section)
+        self._open_listener(token)
+        logger.info("recorder ready (audio in %s)", cfg.get_output_dir())
 
     def _open_listener(self, token: str) -> None:
         if not self.bind:
@@ -150,7 +167,7 @@ class RecorderHost:
         with self._lock:
             session, httpd = self.session, self._httpd
             self._gen_stop.set()
-            self.session = self.service = self.settings = None
+            self.session = self.service = None
             self._httpd = None
         if httpd is not None:
             httpd.stopping.set()
@@ -172,9 +189,9 @@ class RecorderHost:
             return
         try:
             while not self._stop.is_set():
-                session, settings = self.session, self.settings
+                session = self.session
                 session.drain_audio_ops()
-                if settings.restart_requested.is_set() and not session.is_recording:
+                if self._reload.is_set() and not session.is_recording:
                     logger.warning("recorder settings changed: reloading the recorder")
                     self._teardown()
                     self._build()

@@ -16,7 +16,7 @@ from pawnai_recorder.server.settings import RecorderSettings
 from .test_server import _call, _session
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE = ROOT / "pawn-recorder.example.yaml"
+EXAMPLE = Path(__file__).resolve().parent / "data" / "standalone.example.yaml"
 
 
 def _cfg(tmp_path: Path) -> Path:

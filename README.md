@@ -16,7 +16,7 @@ Target hardware: CPU laptop (i5 / 8 GB). Do not co-locate pyannote or a 4B Ollam
 
 ## Install
 
-Shortcut: `make setup config recorder-config models`, then `make up` (the assistant, which hosts the recorder, + desktop shell; `make run` without the shell) (`make help` lists every target; `make run DEVICE=3 PORT=8787 ARGS="…"` passes options through).
+Shortcut: `make setup config models`, then `make up` (the assistant, which hosts the recorder, + desktop shell; `make run` without the shell) (`make help` lists every target; `make run DEVICE=3 PORT=8787 ARGS="…"` passes options through).
 
 ```bash
 cd pawnai-assistant
@@ -151,7 +151,7 @@ Vue 3 + Quasar app in [`ui/`](ui/), built into `pawn_assistant/static/dist` and 
 - **Presence orb** (SVG/CSS) reacts to state, wake score and level; completely still while `IDLE`, paused when the window is hidden.
 - **Telemetry** (`D`): dBFS, gain knob, wake sparkline, VAD, residency, RSS. Only while open does the HUD ask for the full-rate meter.
 - **Windows** over the stage: commands open live windows (timer, radio, pawn chat, keypad, recorder session). Drag by the title bar, resize from the corner, minimize to the tray, `Esc` closes; positions are remembered per window kind. `M` opens MODULES.
-- **Settings** (`S`, `/settings`): every key of this YAML and of the recorder's, grouped and validated, with a diff before writing. Writes keep comments and layout and leave a `.bak` (*Revert last save*). Fields marked LIVE apply at once; RESTART ones show a *Restart PAWN* button (the process re-executes itself).
+- **Settings** (`S`, `/settings`): every key of this YAML (recorder included), grouped and validated, with a diff before writing. Writes keep comments and layout and leave a `.bak` (*Revert last save*). Fields marked LIVE apply at once; RESTART ones show a *Restart PAWN* button (the process re-executes itself).
 - **Recording**: REC button / chip in the mast, a red segmented ring around the orb (one segment per chunk: amber uploading, cyan uploaded, violet queued, thin magenta failed), the session window (notes, flush, stop) and log lines.
 - `P` pauses the wake word (not even scored while paused).
 - Develop with hot reload: `make run` in one terminal, `make ui-dev` in another, open `http://localhost:5173`.
@@ -211,10 +211,11 @@ WebSocket: `ws://127.0.0.1:8787/ws`, protocol 2: the client sends `{"type":"subs
 
 The recorder (formerly the separate `pawnai-recorder` repo) lives in [`pawnai_recorder/`](pawnai_recorder/) and runs **inside `serve`**: one process, one venv, one systemd unit. Voice ("inizia a registrare", "ferma la registrazione", "aggiungi una nota …", "fai uno screenshot", "stai registrando?"), the HUD and the desktop tray call it directly.
 
-- Config: its own YAML, `commands.recorder.config` (unset = `./pawn-recorder.yaml`, else `~/.config/pawn-assistant/recorder.yaml`). `make recorder-config` copies [`pawn-recorder.example.yaml`](pawn-recorder.example.yaml). A relative `output_dir` resolves next to that file. Settings → Recorder edits it; saving reloads the recorder in place once no take is running (no PAWN restart).
-- Loopback API: still served on `commands.recorder.bind` (default `127.0.0.1:8765`, `""` = off) for the Obsidian plugin and other local clients, with the recorder YAML's `api.token`.
+- Config: the top-level `recorder:` section of this same YAML (recording, S3, PawnQueue, log, API, screenshots; see the example). Settings → **Recorder** edits it with everything else; those fields are marked NEXT SESSION: after a save the recorder reloads in place as soon as no take is running (no PAWN restart). `commands.recorder` only holds `enabled` and the remote-mode link.
+- Coming from the standalone recorder: `make recorder-import` (or `pawn-assistant recorder-import ../pawnai-recorder/.pawnai-recorder.yml`) copies that file in as `recorder:`, keeping comments and making a relative `output_dir` absolute.
+- Loopback API: still served on `recorder.api.bind` (default `127.0.0.1:8765`, `""` = off) for the Obsidian plugin and other local clients, with `recorder.api.token`.
 - The recorder must not open the same ALSA device the assistant holds: give it `pulse` (or a PipeWire source).
-- `commands.recorder.mode: remote` follows an external `pawnai-recorder serve` at `url` / `token` instead.
+- `commands.recorder.mode: remote` follows an external `pawnai-recorder serve` at `url` / `token` instead (its settings then stay in that recorder's own file).
 - The standalone CLI is still installed as `pawnai-recorder` (`record`, `serve`, …); `--extra recorder-tui` adds its TUI and tray. Its docs: [`docs/recorder/`](docs/recorder/).
 
 ## pawn-server

@@ -1,9 +1,10 @@
-"""``/api/recorder/*`` and ``/api/settings/recorder/*``: the HUD's way to the recorder.
+"""``/api/recorder/*``: the HUD's way to the recorder, and the S3 check of its settings.
 
-Embedded (default) these call the in-process recorder directly. With
-``commands.recorder.mode: remote`` the recorder token stays here
-(``commands.recorder.token``; the browser never sees it), and saving the recorder's
-``api.token`` also updates ours so the link survives the recorder's restart.
+The recorder's settings are the ``recorder:`` section of PAWN's YAML, so the
+settings UI edits them through ``/api/settings/assistant`` like any other key; a save
+that touches ``recorder.*`` reloads the in-process recorder once no take is running.
+With ``commands.recorder.mode: remote`` the recorder token stays here
+(``commands.recorder.token``; the browser never sees it).
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ from fastapi import Body, FastAPI, HTTPException
 
 from pawn_assistant.commands.builtin.recorder import RecorderCommand
 from pawn_assistant.commands.builtin.recorder.client import RecorderClient, RecorderError
-from pawn_assistant.configui.assistant import AssistantConfig, SettingsError
+from pawn_assistant.commands.builtin.recorder.local import load_section
+from pawn_assistant.configui.assistant import AssistantConfig
 
 ACTIONS = {"start", "stop", "flush", "note", "screenshot"}
 
@@ -65,35 +67,34 @@ def install_recorder_routes(app: FastAPI, config: AssistantConfig, loop: Callabl
             return await call(lambda: c.note(text))
         return await call(getattr(c, action))
 
-    # ---------------------------------------------------------------- settings proxy
+    # ---------------------------------------------------------------- settings helpers
 
-    @app.get("/api/settings/recorder")
-    async def get_settings() -> dict:
-        return await call(lambda: client().call("GET", "/config"))
-
-    @app.post("/api/settings/recorder/validate")
-    async def validate(body: dict = Body(...)) -> dict:
-        return await call(lambda: client().call("POST", "/config/validate", body))
-
-    @app.post("/api/settings/recorder/test-s3")
+    @app.post("/api/settings/assistant/test-s3")
     async def test_s3(body: dict = Body(default={})) -> dict:
-        return await call(lambda: client().call("POST", "/config/test-s3", body, timeout=20))
+        """head_bucket with the saved ``recorder.s3``, overlaid with unsaved form values."""
+        changes = body.get("changes") or {}
+        if not isinstance(changes, dict):
+            raise HTTPException(status_code=400, detail="expected {changes: {...}}")
+        return await asyncio.to_thread(check_s3, config, changes)
 
-    @app.patch("/api/settings/recorder")
-    async def save(body: dict = Body(...)) -> dict:
-        result = await call(lambda: client().call("PATCH", "/config", body))
-        token = (body.get("changes") or {}).get("api.token")
-        cmd = _plugin(loop())
-        remote = cmd is not None and not cmd.embedded
-        if result.get("saved") and token is not None and remote:
-            # Keep the link: the recorder restarts with the new token.
-            try:
-                await asyncio.to_thread(config.save, {"commands.recorder.token": token})
-            except SettingsError:
-                pass
-            cmd.client.token = str(token)
-        return result
 
-    @app.post("/api/settings/recorder/revert")
-    async def revert() -> dict:
-        return await call(lambda: client().call("POST", "/config/revert", {}))
+def reload_recorder(wl: Any) -> None:
+    """After a save touching ``recorder.*``: rebuild the in-process recorder when idle."""
+    cmd = _plugin(wl)
+    if cmd is not None and cmd.host is not None:
+        cmd.host.request_reload()
+
+
+def check_s3(config: AssistantConfig, changes: dict) -> dict:
+    from pawnai_recorder.core.s3_upload import S3Uploader
+
+    saved = load_section(config.path).get("s3") or {}
+    merged = dict(saved) if isinstance(saved, dict) else {}
+    for path, value in changes.items():
+        if path.startswith("recorder.s3.") and value not in (None, ""):
+            merged[path[len("recorder.s3."):]] = value
+    try:
+        ok = bool(S3Uploader.from_dict(dict(merged)).check_bucket())
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "bucket": merged.get("bucket"), "error": str(exc)}
+    return {"ok": ok, "bucket": merged.get("bucket"), "error": None if ok else "bucket not reachable"}

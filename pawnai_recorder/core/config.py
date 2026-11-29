@@ -98,7 +98,36 @@ class AppConfig:
     def __init__(self, config_path: Optional[Path] = None) -> None:
         """Initialize configuration with defaults."""
         self._base_dir: Optional[Path] = None
-        self._config: Dict[str, Any] = {
+        self._config: Dict[str, Any] = self._defaults()
+        if config_path is not None:
+            path = Path(config_path)
+            if not path.is_file():
+                raise FileNotFoundError(f"Configuration file not found: {path}")
+            self._base_dir = path.resolve().parent
+            self._load_yaml_config(path)
+        else:
+            self._load_yaml_config(Path.cwd() / S3_CONFIG_FILE)
+
+    @classmethod
+    def from_mapping(cls, content: Optional[Dict[str, Any]], base_dir: Optional[Path] = None) -> 'AppConfig':
+        """Configuration from an already-loaded mapping (same shape as the YAML file).
+
+        PAWN keeps the recorder's settings under ``recorder:`` in its own YAML and
+        builds the config from that subtree. A relative ``output_dir`` resolves
+        against *base_dir* (the folder of that YAML).
+        """
+        cfg = cls.__new__(cls)
+        cfg._base_dir = Path(base_dir).resolve() if base_dir is not None else None
+        cfg._config = cls._defaults()
+        if content:
+            if not isinstance(content, dict):
+                raise ValueError("recorder configuration must be a mapping")
+            cfg._apply(content)
+        return cfg
+
+    @staticmethod
+    def _defaults() -> Dict[str, Any]:
+        return {
             'rate': RATE,
             'chunk': CHUNK,
             'channel': CHANNEL,
@@ -109,14 +138,6 @@ class AppConfig:
             'timestamp_format': TIMESTAMP_FORMAT,
             'datetime_format': DATETIME_FORMAT,
         }
-        if config_path is not None:
-            path = Path(config_path)
-            if not path.is_file():
-                raise FileNotFoundError(f"Configuration file not found: {path}")
-            self._base_dir = path.resolve().parent
-            self._load_yaml_config(path)
-        else:
-            self._load_yaml_config(Path.cwd() / S3_CONFIG_FILE)
 
     def _load_yaml_config(self, config_path: Path) -> None:
         """Load optional YAML configuration from *config_path*."""
@@ -129,7 +150,9 @@ class AppConfig:
 
         if not isinstance(content, dict):
             raise ValueError(f"Configuration in {S3_CONFIG_FILE} must be a mapping")
+        self._apply(content)
 
+    def _apply(self, content: Dict[str, Any]) -> None:
         recording_config = content.get('recording')
         if isinstance(recording_config, dict):
             for key in self._config.keys():

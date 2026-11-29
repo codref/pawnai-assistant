@@ -1,14 +1,15 @@
 """Recorder plugin: session recording by voice and from the HUD.
 
 By default (``commands.recorder.mode: embedded``) the recorder runs inside this
-process (:mod:`.local`): one service, no ``pawnai-recorder serve`` needed. Its loopback
-API stays up on ``commands.recorder.bind`` for the Obsidian plugin. ``mode: remote``
-follows an external ``pawnai-recorder serve`` at ``url`` / ``token`` instead.
+process (:mod:`.local`): one service, no ``pawnai-recorder serve`` needed. Its own
+settings are the top-level ``recorder:`` section of the same YAML; its loopback API
+stays up on ``recorder.api.bind`` for the Obsidian plugin. ``mode: remote`` follows an
+external ``pawnai-recorder serve`` at ``url`` / ``token`` instead.
 
 Voice: "inizia a registrare", "ferma la registrazione", "aggiungi una nota …",
 "fai uno screenshot", "stai registrando?". The HUD gets a live ``recorder`` status
 (REC chip, orb ring) from :class:`RecorderRelay` and a session window while a take
-runs. Config: ``commands.recorder`` (mode, config, bind, url, token, enabled).
+runs. Plugin config: ``commands.recorder`` (enabled, mode, url, token).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from pawn_assistant.commands.base import SLOT_STR, Command, CommandContext, inte
 from pawn_assistant.commands.text import FastMatch
 
 from .client import RecorderClient, RecorderError
-from .local import DEFAULT_BIND, LocalRecorderClient, RecorderHost, resolve_config
+from .local import DEFAULT_BIND, LocalRecorderClient, RecorderHost, api_settings, load_section
 from .relay import RecorderRelay
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,15 @@ def _clock(seconds: float, lang: str) -> str:
     if h:
         return f"{h} hours {m} minutes" if m else f"{h} hours"
     return f"{m} minutes" if m else f"{s % 60} seconds"
+
+
+def _settings_path(path: Any):
+    """PAWN's YAML: the one ``serve`` loaded, else where the settings UI creates it."""
+    from pathlib import Path
+
+    from pawn_assistant.configui.assistant import DEFAULT_PATH
+
+    return Path(str(path)).expanduser() if path else DEFAULT_PATH
 
 
 class RecorderCommand(Command):
@@ -73,38 +83,35 @@ class RecorderCommand(Command):
                 str(self.config.get("token") or ""),
             )
         else:
-            bind = self.config.get("bind", DEFAULT_BIND)
-            self.host = RecorderHost(resolve_config(self.config.get("config")), bind=str(bind or ""))
+            # The YAML path comes with setup(ctx) (ctx.config_path).
+            self.host = RecorderHost(None)
             self.client = LocalRecorderClient(self.host)
 
     @property
     def embedded(self) -> bool:
         return self.host is not None
 
-    def attach_to_service(self) -> None:
+    def attach_to_service(self, settings_path: Any = None) -> None:
         """One-shot CLI processes (``ask``): drive the recorder a running ``serve`` hosts.
 
-        Uses its loopback API (``bind``) instead of starting a second recorder here.
+        Uses its loopback API (``recorder.api.bind`` / ``token``) instead of starting a
+        second recorder here.
         """
-        host = self.host
-        if host is None:
+        if self.host is None:
             return
         self.host = None
-        token = ""
         try:
-            from pawnai_recorder.core.config import AppConfig
-
-            if host.config_path.is_file():
-                token = AppConfig(host.config_path).get_api_token()
+            bind, token = api_settings(load_section(_settings_path(settings_path)))
         except Exception:  # noqa: BLE001
-            logger.debug("recorder token not read from %s", host.config_path, exc_info=True)
-        bind = host.bind or DEFAULT_BIND
-        self.client = RecorderClient(f"http://{bind}", token)
+            logger.debug("recorder api settings not read", exc_info=True)
+            bind, token = DEFAULT_BIND, ""
+        self.client = RecorderClient(f"http://{bind or DEFAULT_BIND}", token)
 
     def setup(self, ctx: CommandContext) -> None:
         if not self.enabled:
             return
         if self.host is not None:
+            self.host.settings_path = _settings_path(ctx.config_path)
             self.host.start()
         # Late-bound: the loop wires ctx.ui.emit to the HUD socket.
         self.relay = RecorderRelay(self.client, lambda p: ctx.ui.emit(p), on_change=self._on_change)

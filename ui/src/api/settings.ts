@@ -1,7 +1,8 @@
-// Settings UI API: both daemons share one shape (configui/spec.py on the server).
+// Settings UI API (configui/spec.py on the server). One YAML: the recorder's settings
+// are its `recorder.*` section.
 import { api } from "./http";
 
-export type Daemon = "assistant" | "recorder";
+export type Daemon = "assistant";
 export type Apply = "live" | "restart" | "next_session";
 export type Kind = "bool" | "int" | "float" | "str" | "text" | "enum" | "list" | "map" | "secret" | "device";
 
@@ -47,7 +48,6 @@ export interface SettingsDoc {
   overridden: string[];
   can_revert: boolean;
   restart_pending: string[];
-  recording?: boolean;
 }
 
 export interface DiffRow {
@@ -68,7 +68,6 @@ export interface SaveResult extends Partial<CheckResult> {
   saved: boolean;
   applied_live?: string[];
   restart_pending?: string[];
-  restart_when?: "now" | "after_session";
 }
 
 export interface Edit {
@@ -95,7 +94,7 @@ export const settingsApi = {
       "/api/voices",
     ),
   testVoice: (body: Record<string, unknown>) => api<{ synth_ms: number; duration_ms: number }>("POST", "/api/voices/test", body),
-  testS3: (changes: Record<string, unknown>) => api<{ ok: boolean; bucket?: string; error?: string | null }>("POST", "/api/settings/recorder/test-s3", { changes }),
+  testS3: (changes: Record<string, unknown>) => api<{ ok: boolean; bucket?: string; error?: string | null }>("POST", "/api/settings/assistant/test-s3", { changes }),
 };
 
 export const recorderApi = {

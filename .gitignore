@@ -13,8 +13,8 @@ build/
 debug-audio/
 wakewords/
 pawn-assistant.yaml
+pawn-assistant.yaml.bak
 .pawn-assistant.yaml
-pawn-recorder.yaml
 .pawnai-recorder.yml
 /audio/
 .DS_Store

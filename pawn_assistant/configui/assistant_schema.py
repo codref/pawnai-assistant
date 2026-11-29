@@ -12,6 +12,39 @@ from .spec import Field as F
 from .spec import Schema, Section
 
 LANGS = ("it", "en", "fr", "de", "es", "pt", "nl")
+
+# Recorder fields PAWN does not show: its own tray icon (the PAWN desktop app has one).
+_RECORDER_SKIP = {"desktop.tray"}
+_RECORDER_HELP = {
+    "recording.output_dir": "Where chunks are written. Relative = next to this YAML file.",
+    "api.token": "Bearer token for the loopback API (Obsidian plugin and other local clients). Empty = any local client.",
+}
+_RECORDER_EXTRA = {
+    # The loopback API's address: owned by PAWN when it hosts the recorder.
+    "api": (F("bind", "str", "127.0.0.1:8765", "Loopback API for local clients (the Obsidian plugin). Empty = off.", apply="next_session"),),
+}
+
+
+def recorder_sections() -> tuple[Section, ...]:
+    """The recorder's own schema (pawnai_recorder) under ``recorder.*`` in PAWN's YAML."""
+    from dataclasses import asdict
+
+    from pawnai_recorder.server.config_schema import SCHEMA as RECORDER
+
+    out = []
+    for sec in RECORDER.sections:
+        fields = []
+        for f in sec.fields:
+            path = f"{sec.path}.{f.key}"
+            if path in _RECORDER_SKIP:
+                continue
+            spec = asdict(f)
+            spec["help"] = _RECORDER_HELP.get(path, spec["help"])
+            fields.append(F(**spec))
+        fields.extend(_RECORDER_EXTRA.get(sec.path, ()))
+        if fields:
+            out.append(Section(f"recorder.{sec.path}", sec.title, tuple(fields), help=sec.help, group="Recorder"))
+    return tuple(out)
 _PROMPT = Settings.asr_initial_prompt
 WHISPER = ("tiny", "base", "small", "medium", "large-v3")
 
@@ -145,14 +178,14 @@ SCHEMA = Schema(
             F("idle_after_s", "int", 300, "No wake for this long → presence idle.", min=30, max=86400, unit="s"),
             F("heartbeat_s", "int", 120, "Presence heartbeat.", min=10, max=3600, unit="s"),
         )),
-        Section("commands.recorder", "Recorder", group="Commands", help="Session recording, driven by voice and by the HUD. Runs inside PAWN; its own settings are under Recorder.", fields=(
-            F("mode", "enum", "embedded", "embedded = the recorder runs inside PAWN; remote = follow an external `pawnai-recorder serve` at url.", options=("embedded", "remote")),
-            F("config", "str", None, "Recorder YAML. Unset = ./pawn-recorder.yaml, else ~/.config/pawn-assistant/recorder.yaml.", nullable=True, null_label="auto", widget="path"),
-            F("bind", "str", "127.0.0.1:8765", "Loopback API for local clients (Obsidian plugin). Empty = off.", advanced=True),
+        # ------------------------------------------------------------------ recorder
+        Section("commands.recorder", "Recorder", group="Recorder", help="Session recording by voice, from the HUD and the tray. It runs inside PAWN; the sections below are its settings (they apply from the next take).", fields=(
+            F("enabled", "bool", True, "Run the recorder, show it in the HUD and accept recording intents."),
+            F("mode", "enum", "embedded", "embedded = the recorder runs inside PAWN (settings below). remote = follow an external `pawnai-recorder serve` at url; the settings below are then ignored.", options=("embedded", "remote"), advanced=True),
             F("url", "str", "http://127.0.0.1:8765", "remote mode: recorder API base URL.", advanced=True),
-            F("token", "secret", "", "remote mode: the recorder's api.token, if it sets one.", advanced=True),
-            F("enabled", "bool", True, "Show the recorder in the HUD and accept recording intents."),
+            F("token", "secret", "", "remote mode: that recorder's api.token, if it sets one.", advanced=True),
         )),
+        *recorder_sections(),
         # ------------------------------------------------------------------ system
         Section("server", "HUD server", group="System", fields=(
             F("host", "str", "127.0.0.1", "Bind address. Keep loopback unless you add allowed origins."),

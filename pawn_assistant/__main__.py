@@ -300,7 +300,7 @@ def _build_router(settings, *, use_llm: bool = True):
     registry.state_path = None  # `ask` never writes plugin state
     recorder = registry.get("recorder")
     if recorder is not None and hasattr(recorder, "attach_to_service"):
-        recorder.attach_to_service()  # talk to the recorder `serve` hosts, don't host a second one
+        recorder.attach_to_service(settings.config_path)  # talk to the recorder `serve` hosts
     llm = None
     if use_llm and settings.intent_enabled:
         llm = IntentLLM(
@@ -310,7 +310,7 @@ def _build_router(settings, *, use_llm: bool = True):
             intents=registry.intents(),
         )
     return CommandRouter(
-        ctx=CommandContext(lang=settings.reply_language),
+        ctx=CommandContext(lang=settings.reply_language, config_path=settings.config_path),
         llm=llm,
         fastpath_ratio=settings.intent_fastpath_ratio,
         registry=registry,
@@ -454,6 +454,50 @@ def ask(
     elif active:
         console.print(f"[dim]{', '.join(active)} started — it only runs while `serve` is running[/]")
     router.registry.shutdown()
+
+
+@app.command("recorder-import")
+def recorder_import(
+    source: Path = typer.Argument(..., help="Old recorder YAML, e.g. ../pawnai-recorder/.pawnai-recorder.yml"),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="PAWN YAML to write into (default: the one serve loads)"),
+    force: bool = typer.Option(False, "--force", help="Replace an existing recorder: section"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask"),
+) -> None:
+    """Move a standalone pawnai-recorder YAML into PAWN's config as its `recorder:` section.
+
+    Comments are kept, a relative recording.output_dir is made absolute (so takes
+    keep landing where they did) and the old file is left untouched.
+    """
+    from pawn_assistant.configui import yamlio
+    from pawn_assistant.configui.assistant import DEFAULT_PATH
+
+    settings = _command_settings(config)
+    target = Path(config) if config else (Path(settings.config_path) if settings.config_path else DEFAULT_PATH)
+    source = source.expanduser()
+    if not source.is_file():
+        console.print(f"[red]not found:[/] {source}")
+        raise typer.Exit(1)
+    base = source.resolve().parent
+
+    def fix(data) -> None:
+        rec = data.get("recording")
+        out = rec.get("output_dir") if hasattr(rec, "get") else None
+        if out and not Path(str(out)).expanduser().is_absolute():
+            rec["output_dir"] = str((base / str(out)).resolve()) + "/"
+        desktop = data.get("desktop")
+        if hasattr(desktop, "pop"):
+            desktop.pop("tray", None)  # PAWN's desktop app shows recording state
+
+    if not yes and not typer.confirm(f"Write {source} into {target} as `recorder:`?", default=True):
+        console.print("no change")
+        return
+    try:
+        backup = yamlio.import_section(target, "recorder", source, force=force, fix=fix)
+    except FileExistsError as exc:
+        console.print(f"[yellow]{exc}[/] (use --force to replace it)")
+        raise typer.Exit(1) from exc
+    console.print(f"[green]imported[/] {source} → {target} [dim](backup {backup})[/dim]" if backup else f"[green]imported[/] {source} → {target}")
+    console.print("[dim]Restart serve (or save any recorder setting) to apply.[/dim]")
 
 
 @app.command("protocol-schema")

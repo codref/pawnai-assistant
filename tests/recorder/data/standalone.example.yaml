@@ -1,4 +1,5 @@
-# PawnAI Recorder configuration example
+# Standalone `pawnai-recorder serve` config (tests only). PAWN keeps these keys
+# under `recorder:` in pawn-assistant.yaml instead.
 
 recording:
   rate: 16000

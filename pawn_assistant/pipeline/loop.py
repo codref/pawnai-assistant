@@ -115,7 +115,7 @@ class WakeLoop:
         self._streaming = False  # a stream is live for the current utterance
         self._stream_skip = 0  # frames still to drop (beep leakage) before feeding
         # Point 2 — command plugins + spoken replies.
-        self.ctx = CommandContext(lang=settings.reply_language)
+        self.ctx = CommandContext(lang=settings.reply_language, config_path=settings.config_path)
         self.ctx.ui.emit = self._emit_event
         self._alerts = self.ctx.alerts
         self.commands = CommandRegistry(

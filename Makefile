@@ -29,6 +29,8 @@ UI_DIST := pawn_assistant/static/dist/index.html
 UI_SRC  := $(shell find ui/src ui/index.html ui/vite.config.ts ui/package.json -type f 2>/dev/null)
 WITH_DESKTOP    ?= 1
 UNIT_DIR        := $(HOME)/.config/systemd/user
+RECORDER_FROM   := ../pawnai-recorder/.pawnai-recorder.yml
+FROM            ?= $(RECORDER_FROM)
 
 CONFIG_FLAG := $(if $(CONFIG),--config $(CONFIG),)
 DEVICE_FLAG := $(if $(DEVICE),--device $(DEVICE),)
@@ -39,7 +41,7 @@ HUD_URL     := http://127.0.0.1:$(or $(PORT),8787)/
 .PHONY: help install config models devices probe monitor run run-debug open \
         test lint schema check build clean ui ui-dev ui-test ui-types \
         desktop desktop-test desktop-dist install-services uninstall-services \
-        setup up build-all check-all recorder-config
+        setup up build-all check-all recorder-import
 
 help:
 	@echo "Everything (assistant with the recorder inside + desktop)"
@@ -51,7 +53,7 @@ help:
 	@echo "Setup"
 	@echo "  install     uv sync with extras: $(EXTRAS) (inexact: keeps torch / CPU llama wheel)"
 	@echo "  config      copy pawn-assistant.example.yaml -> pawn-assistant.yaml (if missing)"
-	@echo "  recorder-config  copy pawn-recorder.example.yaml -> pawn-recorder.yaml (if missing)"
+	@echo "  recorder-import  move an old recorder YAML into the config's recorder: section [FROM=$(RECORDER_FROM)]"
 	@echo "  models      download Whisper, the intent LLM and the Piper voice"
 	@echo "Audio"
 	@echo "  devices     list input devices"
@@ -89,12 +91,8 @@ config:
 		cp pawn-assistant.example.yaml pawn-assistant.yaml && echo "wrote pawn-assistant.yaml"; \
 	fi
 
-recorder-config:
-	@if [ -e pawn-recorder.yaml ]; then \
-		echo "pawn-recorder.yaml already exists, leaving it alone"; \
-	else \
-		cp pawn-recorder.example.yaml pawn-recorder.yaml && echo "wrote pawn-recorder.yaml"; \
-	fi
+recorder-import:
+	$(PA) recorder-import $(FROM) $(CONFIG_FLAG)
 
 models:
 	$(PA) models pull $(CONFIG_FLAG)
@@ -182,7 +180,7 @@ check: test ui-test desktop-test lint
 # ---------------------------------------------------------------- everything
 
 setup: install ui/node_modules desktop/node_modules $(UI_DIST)
-	@echo "Ready. Next: make config recorder-config (if needed), make models, then make up"
+	@echo "Ready. Next: make config (if needed), make models, then make up"
 
 up: $(UI_DIST) $(if $(filter 1,$(WITH_DESKTOP)),desktop/node_modules,)
 	@PA="$(PA)" CONFIG_FLAG="$(CONFIG_FLAG)" DEVICE_FLAG="$(DEVICE_FLAG)" PORT="$(or $(PORT),8787)" ARGS="$(ARGS)" \
