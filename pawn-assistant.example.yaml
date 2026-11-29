@@ -194,6 +194,21 @@ commands:
     # device_token: ""
     idle_after_s: 300   # no wake for this long → presence "idle"
     heartbeat_s: 120
+  recorder:
+    # Session recording ("inizia a registrare", HUD REC, tray). Runs inside
+    # `serve`: no separate pawnai-recorder process. Give it a different input
+    # than the wake mic's ALSA hw device (e.g. `pulse`) in the recorder YAML.
+    enabled: true
+    mode: embedded   # remote = follow an external `pawnai-recorder serve` at url
+    # Recorder YAML (copy pawn-recorder.example.yaml). Unset = ./pawn-recorder.yaml,
+    # else ~/.config/pawn-assistant/recorder.yaml. A relative output_dir in it
+    # resolves next to that file.
+    # config: pawn-recorder.yaml
+    # Loopback API for other local clients (the Obsidian plugin). "" = off.
+    bind: 127.0.0.1:8765
+    # remote mode only:
+    # url: http://127.0.0.1:8765
+    # token: ""
 
 aec:
   # Echo cancellation via PipeWire module-echo-cancel (WebRTC). PAWN records

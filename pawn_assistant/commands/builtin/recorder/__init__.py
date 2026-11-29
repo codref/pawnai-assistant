@@ -1,9 +1,14 @@
-"""Recorder plugin: drive ``pawnai-recorder serve`` by voice and from the HUD.
+"""Recorder plugin: session recording by voice and from the HUD.
+
+By default (``commands.recorder.mode: embedded``) the recorder runs inside this
+process (:mod:`.local`): one service, no ``pawnai-recorder serve`` needed. Its loopback
+API stays up on ``commands.recorder.bind`` for the Obsidian plugin. ``mode: remote``
+follows an external ``pawnai-recorder serve`` at ``url`` / ``token`` instead.
 
 Voice: "inizia a registrare", "ferma la registrazione", "aggiungi una nota …",
 "fai uno screenshot", "stai registrando?". The HUD gets a live ``recorder`` status
 (REC chip, orb ring) from :class:`RecorderRelay` and a session window while a take
-runs. Config: ``commands.recorder`` (url, token, enabled).
+runs. Config: ``commands.recorder`` (mode, config, bind, url, token, enabled).
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ from pawn_assistant.commands.base import SLOT_STR, Command, CommandContext, inte
 from pawn_assistant.commands.text import FastMatch
 
 from .client import RecorderClient, RecorderError
+from .local import DEFAULT_BIND, LocalRecorderClient, RecorderHost, resolve_config
 from .relay import RecorderRelay
 
 logger = logging.getLogger(__name__)
@@ -43,12 +49,13 @@ def _clock(seconds: float, lang: str) -> str:
 class RecorderCommand(Command):
     name = "recorder"
     title = "Recorder"
-    description = "Session recording with pawnai-recorder: start and stop takes, notes, screenshots."
+    description = "Session recording: start and stop takes, notes, screenshots."
     order = 80  # after the everyday intents: keeps their prompt neighbourhood unchanged
 
     def __init__(self) -> None:
         super().__init__()
-        self.client = RecorderClient()
+        self.client: Any = RecorderClient()
+        self.host: Optional[RecorderHost] = None
         self.relay: Optional[RecorderRelay] = None
         self.enabled = True
         self._closer: Optional[threading.Timer] = None
@@ -57,15 +64,48 @@ class RecorderCommand(Command):
 
     def configure(self, cfg: dict[str, Any]) -> None:
         super().configure(cfg)
-        self.client = RecorderClient(
-            str(self.config.get("url") or "http://127.0.0.1:8765"),
-            str(self.config.get("token") or ""),
-        )
         self.enabled = bool(self.config.get("enabled", True))
+        self.mode = str(self.config.get("mode") or "embedded").lower()
+        if self.mode == "remote":
+            self.host = None
+            self.client = RecorderClient(
+                str(self.config.get("url") or "http://127.0.0.1:8765"),
+                str(self.config.get("token") or ""),
+            )
+        else:
+            bind = self.config.get("bind", DEFAULT_BIND)
+            self.host = RecorderHost(resolve_config(self.config.get("config")), bind=str(bind or ""))
+            self.client = LocalRecorderClient(self.host)
+
+    @property
+    def embedded(self) -> bool:
+        return self.host is not None
+
+    def attach_to_service(self) -> None:
+        """One-shot CLI processes (``ask``): drive the recorder a running ``serve`` hosts.
+
+        Uses its loopback API (``bind``) instead of starting a second recorder here.
+        """
+        host = self.host
+        if host is None:
+            return
+        self.host = None
+        token = ""
+        try:
+            from pawnai_recorder.core.config import AppConfig
+
+            if host.config_path.is_file():
+                token = AppConfig(host.config_path).get_api_token()
+        except Exception:  # noqa: BLE001
+            logger.debug("recorder token not read from %s", host.config_path, exc_info=True)
+        bind = host.bind or DEFAULT_BIND
+        self.client = RecorderClient(f"http://{bind}", token)
 
     def setup(self, ctx: CommandContext) -> None:
         if not self.enabled:
             return
+        if self.host is not None:
+            self.host.start()
         # Late-bound: the loop wires ctx.ui.emit to the HUD socket.
         self.relay = RecorderRelay(self.client, lambda p: ctx.ui.emit(p), on_change=self._on_change)
         self.relay.start()
@@ -73,6 +113,8 @@ class RecorderCommand(Command):
     def shutdown(self) -> None:
         if self.relay is not None:
             self.relay.stop()
+        if self.host is not None:
+            self.host.stop()
 
     @property
     def status(self) -> dict[str, Any]:

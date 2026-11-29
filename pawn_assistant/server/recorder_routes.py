@@ -1,8 +1,9 @@
 """``/api/recorder/*`` and ``/api/settings/recorder/*``: the HUD's way to the recorder.
 
-The recorder token stays here (``commands.recorder.token``); the browser never sees it.
-Saving the recorder's ``api.token`` also updates ours, so the link keeps working
-after the recorder restarts with the new token.
+Embedded (default) these call the in-process recorder directly. With
+``commands.recorder.mode: remote`` the recorder token stays here
+(``commands.recorder.token``; the browser never sees it), and saving the recorder's
+``api.token`` also updates ours so the link survives the recorder's restart.
 """
 
 from __future__ import annotations
@@ -82,15 +83,15 @@ def install_recorder_routes(app: FastAPI, config: AssistantConfig, loop: Callabl
     async def save(body: dict = Body(...)) -> dict:
         result = await call(lambda: client().call("PATCH", "/config", body))
         token = (body.get("changes") or {}).get("api.token")
-        if result.get("saved") and token is not None:
+        cmd = _plugin(loop())
+        remote = cmd is not None and not cmd.embedded
+        if result.get("saved") and token is not None and remote:
             # Keep the link: the recorder restarts with the new token.
             try:
                 await asyncio.to_thread(config.save, {"commands.recorder.token": token})
             except SettingsError:
                 pass
-            cmd = _plugin(loop())
-            if cmd is not None:
-                cmd.client.token = str(token)
+            cmd.client.token = str(token)
         return result
 
     @app.post("/api/settings/recorder/revert")

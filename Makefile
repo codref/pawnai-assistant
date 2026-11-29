@@ -1,9 +1,9 @@
-# Pawn Assistant: install, run, test, build. Also drives ../pawnai-recorder and desktop/.
+# Pawn Assistant: install, run, test, build. The recorder (pawnai_recorder/) runs inside `serve`.
 #
-#   make setup            # everything: assistant venv, recorder venv, HUD + desktop deps, HUD build
-#   make up               # recorder + assistant + desktop shell together (Ctrl+C stops all)
+#   make setup            # everything: venv (assistant + recorder), HUD + desktop deps, HUD build
+#   make up               # assistant (with the recorder) + desktop shell together (Ctrl+C stops all)
 #   make build-all        # HUD, wheel/sdist and the desktop AppImage
-#   make check-all        # every test suite, both repos
+#   make check-all        # every test suite
 #
 #   make run              # just the assistant: wake loop + HUD on http://127.0.0.1:$(PORT)/
 #   make run DEVICE=3 ARGS="--debug-audio ./debug-audio"
@@ -14,8 +14,7 @@
 #   PORT     HUD port for run/open; empty = config value (8787 by default)
 #   EXTRAS   pyproject extras installed by `make install`
 #   ARGS     extra flags passed to `pawn-assistant serve`
-#   RECORDER_DIR / RECORDER_CONFIG / RECORDER_PORT   the recorder checkout, its YAML, its port
-#   WITH_RECORDER=0 / WITH_DESKTOP=0                 leave a part out of `make up`
+#   WITH_DESKTOP=0   leave the desktop shell out of `make up`
 
 UV      ?= uv
 PA      := $(UV) run pawn-assistant
@@ -28,11 +27,6 @@ SCHEMA  := contracts/hud-protocol.schema.json
 NPM     ?= npm
 UI_DIST := pawn_assistant/static/dist/index.html
 UI_SRC  := $(shell find ui/src ui/index.html ui/vite.config.ts ui/package.json -type f 2>/dev/null)
-RECORDER_DIR    ?= $(abspath ../pawnai-recorder)
-RECORDER_CONFIG ?= $(RECORDER_DIR)/.pawnai-recorder.yml
-RECORDER_PORT   ?= 8765
-RECORDER_PY     := $(RECORDER_DIR)/.venv/bin/python
-WITH_RECORDER   ?= 1
 WITH_DESKTOP    ?= 1
 UNIT_DIR        := $(HOME)/.config/systemd/user
 
@@ -45,18 +39,19 @@ HUD_URL     := http://127.0.0.1:$(or $(PORT),8787)/
 .PHONY: help install config models devices probe monitor run run-debug open \
         test lint schema check build clean ui ui-dev ui-test ui-types \
         desktop desktop-test desktop-dist install-services uninstall-services \
-        setup up build-all check-all recorder recorder-install recorder-test
+        setup up build-all check-all recorder-config
 
 help:
-	@echo "Everything (assistant + recorder + desktop)"
-	@echo "  setup       install all: assistant venv, recorder venv ($(RECORDER_DIR)), ui/ + desktop/ deps, HUD build"
-	@echo "  up          run recorder + assistant + desktop shell, prefixed output, Ctrl+C stops all"
-	@echo "              [WITH_RECORDER=0 WITH_DESKTOP=0 DEVICE= PORT= CONFIG= RECORDER_CONFIG=]"
+	@echo "Everything (assistant with the recorder inside + desktop)"
+	@echo "  setup       install all: venv, ui/ + desktop/ deps, HUD build"
+	@echo "  up          run the assistant + desktop shell, prefixed output, Ctrl+C stops all"
+	@echo "              [WITH_DESKTOP=0 DEVICE= PORT= CONFIG=]"
 	@echo "  build-all   HUD + wheel/sdist (dist/) + desktop AppImage (desktop/dist/)"
-	@echo "  check-all   assistant, ui, desktop and recorder test suites"
+	@echo "  check-all   assistant (incl. recorder), ui and desktop test suites"
 	@echo "Setup"
 	@echo "  install     uv sync with extras: $(EXTRAS) (inexact: keeps torch / CPU llama wheel)"
 	@echo "  config      copy pawn-assistant.example.yaml -> pawn-assistant.yaml (if missing)"
+	@echo "  recorder-config  copy pawn-recorder.example.yaml -> pawn-recorder.yaml (if missing)"
 	@echo "  models      download Whisper, the intent LLM and the Piper voice"
 	@echo "Audio"
 	@echo "  devices     list input devices"
@@ -64,7 +59,6 @@ help:
 	@echo "  monitor     live dB meter on DEVICE"
 	@echo "Run"
 	@echo "  run         serve wake loop + HUD ($(HUD_URL))  [DEVICE= PORT= CONFIG= ARGS=]"
-	@echo "  recorder    run pawnai-recorder serve on 127.0.0.1:$(RECORDER_PORT) with $(RECORDER_CONFIG)"
 	@echo "  run-debug   run, dumping wake/utterance WAVs into ./debug-audio"
 	@echo "  open        open the HUD in the default browser"
 	@echo "HUD (ui/, Vue 3 + Quasar)"
@@ -76,8 +70,7 @@ help:
 	@echo "  desktop     run the tray shell against $(HUD_URL) (start \`make run\` or the service first)"
 	@echo "  desktop-test  node --test for the shell"
 	@echo "  desktop-dist  AppImage into desktop/dist/ (pacman: npm --prefix desktop run dist:pacman, needs libxcrypt-compat)"
-	@echo "  install-services  write systemd --user units for the assistant + recorder (does not enable them)"
-	@echo "                    [RECORDER_DIR=$(RECORDER_DIR) RECORDER_CONFIG=...]"
+	@echo "  install-services  write the systemd --user unit for the assistant (does not enable it)"
 	@echo "Develop"
 	@echo "  test        pytest"
 	@echo "  lint        ruff check"
@@ -94,6 +87,13 @@ config:
 		echo "pawn-assistant.yaml already exists, leaving it alone"; \
 	else \
 		cp pawn-assistant.example.yaml pawn-assistant.yaml && echo "wrote pawn-assistant.yaml"; \
+	fi
+
+recorder-config:
+	@if [ -e pawn-recorder.yaml ]; then \
+		echo "pawn-recorder.yaml already exists, leaving it alone"; \
+	else \
+		cp pawn-recorder.example.yaml pawn-recorder.yaml && echo "wrote pawn-recorder.yaml"; \
 	fi
 
 models:
@@ -161,15 +161,19 @@ install-services:
 	@mkdir -p $(UNIT_DIR)
 	sed -e 's|@REPO@|$(CURDIR)|g' -e 's|@CONFIG_FLAG@|$(if $(CONFIG),--config $(abspath $(CONFIG)),)|g' \
 		packaging/pawn-assistant.service.in > $(UNIT_DIR)/pawn-assistant.service
-	sed -e 's|@RECORDER@|$(RECORDER_DIR)|g' -e 's|@RECORDER_CONFIG@|$(RECORDER_CONFIG)|g' \
-		packaging/pawnai-recorder.service.in > $(UNIT_DIR)/pawnai-recorder.service
+	@if [ -e $(UNIT_DIR)/pawnai-recorder.service ]; then \
+		echo "Removing the old pawnai-recorder unit (the assistant hosts the recorder now)"; \
+		systemctl --user disable --now pawnai-recorder.service || true; \
+		rm -f $(UNIT_DIR)/pawnai-recorder.service; \
+	fi
 	systemctl --user daemon-reload
-	@echo "Installed. Start now:     systemctl --user start pawn-assistant pawnai-recorder"
-	@echo "Start at login:           systemctl --user enable pawn-assistant pawnai-recorder"
+	@echo "Installed. Start now:     systemctl --user start pawn-assistant"
+	@echo "Start at login:           systemctl --user enable pawn-assistant"
 	@echo "(or let the desktop app start them: Settings → Desktop → Services)"
 
 uninstall-services:
-	-systemctl --user disable --now pawn-assistant.service pawnai-recorder.service
+	-systemctl --user disable --now pawn-assistant.service
+	-systemctl --user disable --now pawnai-recorder.service 2>/dev/null
 	rm -f $(UNIT_DIR)/pawn-assistant.service $(UNIT_DIR)/pawnai-recorder.service
 	systemctl --user daemon-reload
 
@@ -177,31 +181,18 @@ check: test ui-test desktop-test lint
 
 # ---------------------------------------------------------------- everything
 
-$(RECORDER_PY):
-	$(UV) venv $(RECORDER_DIR)/.venv
-
-recorder-install: $(RECORDER_PY)
-	$(UV) pip install --python $(RECORDER_PY) -e $(RECORDER_DIR)/pawn_queue -e "$(RECORDER_DIR)[dev]"
-
-recorder: $(RECORDER_PY)
-	cd $(RECORDER_DIR) && $(RECORDER_PY) -m pawnai_recorder serve --config $(RECORDER_CONFIG) --bind 127.0.0.1:$(RECORDER_PORT) $(if $(filter 1,$(WITH_DESKTOP)),--no-tray,)
-
-recorder-test: $(RECORDER_PY)
-	cd $(RECORDER_DIR) && $(RECORDER_PY) -m pytest -q --no-cov
-
-setup: install recorder-install ui/node_modules desktop/node_modules $(UI_DIST)
-	@echo "Ready. Next: make config (if needed), make models, then make up"
+setup: install ui/node_modules desktop/node_modules $(UI_DIST)
+	@echo "Ready. Next: make config recorder-config (if needed), make models, then make up"
 
 up: $(UI_DIST) $(if $(filter 1,$(WITH_DESKTOP)),desktop/node_modules,)
 	@PA="$(PA)" CONFIG_FLAG="$(CONFIG_FLAG)" DEVICE_FLAG="$(DEVICE_FLAG)" PORT="$(or $(PORT),8787)" ARGS="$(ARGS)" \
-	RECORDER_DIR="$(RECORDER_DIR)" RECORDER_CONFIG="$(RECORDER_CONFIG)" RECORDER_PORT="$(RECORDER_PORT)" \
-	WITH_RECORDER="$(WITH_RECORDER)" WITH_DESKTOP="$(WITH_DESKTOP)" scripts/up.sh
+	WITH_DESKTOP="$(WITH_DESKTOP)" scripts/up.sh
 
 build-all: build desktop-dist
 	@echo "Built: dist/ (wheel + sdist with the HUD) and desktop/dist/ (AppImage)"
 
 # Tests first, lint last (the repo still has style findings from before the HUD rewrite).
-check-all: test ui-test desktop-test recorder-test lint
+check-all: test ui-test desktop-test lint
 
 build: ui
 	$(UV) build

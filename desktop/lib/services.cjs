@@ -1,4 +1,4 @@
-// The two daemons as systemd --user units (installed by `make install-services`).
+// The assistant daemon as a systemd --user unit (installed by `make install-services`); it hosts the recorder.
 const { execFile } = require("node:child_process");
 
 function systemctl(args) {

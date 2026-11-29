@@ -298,6 +298,9 @@ def _build_router(settings, *, use_llm: bool = True):
     state_path = settings.commands_state_path()
     registry = CommandRegistry(config=settings.commands, state_path=state_path)
     registry.state_path = None  # `ask` never writes plugin state
+    recorder = registry.get("recorder")
+    if recorder is not None and hasattr(recorder, "attach_to_service"):
+        recorder.attach_to_service()  # talk to the recorder `serve` hosts, don't host a second one
     llm = None
     if use_llm and settings.intent_enabled:
         llm = IntentLLM(

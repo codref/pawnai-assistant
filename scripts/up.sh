@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
-# `make up`: recorder + assistant + desktop shell in one terminal.
-# Output is prefixed per process; Ctrl+C (or any of them exiting) stops all three.
+# `make up`: assistant (which hosts the recorder) + desktop shell in one terminal.
+# Output is prefixed per process; Ctrl+C (or either exiting) stops both.
 # A part that is already running (port answering, e.g. as a systemd service) is reused.
 #
-# Env (set by the Makefile): PA, CONFIG_FLAG, DEVICE_FLAG, PORT, ARGS,
-# RECORDER_DIR, RECORDER_CONFIG, RECORDER_PORT, WITH_RECORDER, WITH_DESKTOP.
+# Env (set by the Makefile): PA, CONFIG_FLAG, DEVICE_FLAG, PORT, ARGS, WITH_DESKTOP.
 set -uo pipefail
 
 PA="${PA:-uv run pawn-assistant}"; CONFIG_FLAG="${CONFIG_FLAG:-}"; DEVICE_FLAG="${DEVICE_FLAG:-}"; ARGS="${ARGS:-}"
-RECORDER_DIR="${RECORDER_DIR:-../pawnai-recorder}"; RECORDER_CONFIG="${RECORDER_CONFIG:-${RECORDER_DIR}/.pawnai-recorder.yml}"
 PORT="${PORT:-8787}"
-RECORDER_PORT="${RECORDER_PORT:-8765}"
 HUD="http://127.0.0.1:${PORT}"
 pids=()
 
@@ -42,23 +39,6 @@ stop_all() { # stop_all [exit code]: keeps a failure's code, 130 for Ctrl+C
 }
 trap 'stop_all 130' INT TERM
 trap stop_all EXIT
-
-# ------------------------------------------------------------------ recorder
-if [[ "${WITH_RECORDER:-1}" == 1 ]]; then
-  if answering "http://127.0.0.1:${RECORDER_PORT}/health"; then
-    say "recorder already answering on :${RECORDER_PORT}, reusing it"
-  elif [[ ! -x "${RECORDER_DIR}/.venv/bin/python" ]]; then
-    say "${amber}recorder skipped${off}: no venv in ${RECORDER_DIR} (run \`make setup\`)"
-  elif [[ ! -f "${RECORDER_CONFIG}" ]]; then
-    say "${amber}recorder skipped${off}: no config at ${RECORDER_CONFIG}"
-  else
-    rec_tray=()
-    [[ "${WITH_DESKTOP:-1}" == 1 ]] && rec_tray=(--no-tray)  # the desktop tray shows REC
-    start rec "$red" bash -c 'cd "$1" && shift && exec "$@"' _ "${RECORDER_DIR}" \
-      "${RECORDER_DIR}/.venv/bin/python" -m pawnai_recorder serve \
-      --config "${RECORDER_CONFIG}" --bind "127.0.0.1:${RECORDER_PORT}" "${rec_tray[@]}"
-  fi
-fi
 
 # ------------------------------------------------------------------ assistant
 if answering "${HUD}/health"; then

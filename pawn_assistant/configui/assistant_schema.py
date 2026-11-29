@@ -145,9 +145,12 @@ SCHEMA = Schema(
             F("idle_after_s", "int", 300, "No wake for this long → presence idle.", min=30, max=86400, unit="s"),
             F("heartbeat_s", "int", 120, "Presence heartbeat.", min=10, max=3600, unit="s"),
         )),
-        Section("commands.recorder", "Recorder", group="Commands", help="pawnai-recorder serve, driven by voice and by the HUD.", fields=(
-            F("url", "str", "http://127.0.0.1:8765", "Recorder API base URL."),
-            F("token", "secret", "", "The recorder's api.token, if it sets one."),
+        Section("commands.recorder", "Recorder", group="Commands", help="Session recording, driven by voice and by the HUD. Runs inside PAWN; its own settings are under Recorder.", fields=(
+            F("mode", "enum", "embedded", "embedded = the recorder runs inside PAWN; remote = follow an external `pawnai-recorder serve` at url.", options=("embedded", "remote")),
+            F("config", "str", None, "Recorder YAML. Unset = ./pawn-recorder.yaml, else ~/.config/pawn-assistant/recorder.yaml.", nullable=True, null_label="auto", widget="path"),
+            F("bind", "str", "127.0.0.1:8765", "Loopback API for local clients (Obsidian plugin). Empty = off.", advanced=True),
+            F("url", "str", "http://127.0.0.1:8765", "remote mode: recorder API base URL.", advanced=True),
+            F("token", "secret", "", "remote mode: the recorder's api.token, if it sets one.", advanced=True),
             F("enabled", "bool", True, "Show the recorder in the HUD and accept recording intents."),
         )),
         # ------------------------------------------------------------------ system

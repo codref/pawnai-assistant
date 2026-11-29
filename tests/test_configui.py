@@ -96,7 +96,7 @@ def test_write_keeps_comments_and_only_touches_edits(cfg_file):
         {
             "wake.threshold": 0.62,
             "commands.radio.prefer": ["Italian"],
-            "commands.recorder.url": "http://x:1",  # new sub-section
+            "commands.newplugin.url": "http://x:1",  # new sub-section
             "newsection.key": 1,  # new top-level section
         },
     )
@@ -106,7 +106,7 @@ def test_write_keeps_comments_and_only_touches_edits(cfg_file):
     assert "# HUD \"stirring\" band (below threshold)." in after
     assert "  threshold: 0.62" in after
     assert "prefer: [Italian]" in after
-    assert "  recorder:\n    url: http://x:1" in after
+    assert "  newplugin:\n    url: http://x:1" in after
     assert after.rstrip().endswith("newsection:\n  key: 1")  # appended at the end
     assert yaml.safe_load(after)["commands"]["radio"]["volume"] == 70
     changed = [line for line in after.splitlines() if line not in before.splitlines()]
