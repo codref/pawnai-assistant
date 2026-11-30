@@ -87,6 +87,14 @@ _NEW_RE = re.compile(
     r"|forget\s+(?:about\s+)?(?:it|that|everything)"
     r")(?:\s+(?:per\s+favore|please|grazie))?$"
 )
+# "Leggimelo tutto": read aloud what the agent only put on the screen.
+_READ_RE = re.compile(
+    r"^(?:(?:ok|okay|allora|dai|pawn)\s+)*"
+    r"(?:leggi(?:melo|mi|lo|ci)?|read(?:\s+(?:me|it|us))?)"
+    r"(?:\s+(?:tutto|il\s+resto|lo\s+schermo|i\s+dettagli|quello\s+sullo\s+schermo"
+    r"|all|it\s+all|the\s+rest|the\s+screen|the\s+details|out|it\s+out))?"
+    r"(?:\s+(?:per\s+favore|please))?$"
+)
 _UNLOCK_RE = re.compile(r"\b(?:sblocca\w*|unlock\w*)\b")
 _PHONE_RE = re.compile(r"\b(?:telefon\w*|cellulare|smartphone|phone)\b")
 _RESUME_RE = re.compile(
@@ -206,6 +214,8 @@ class PawnCommand(Command):
     def fast_match(self, norm: str) -> Optional[FastMatch]:
         if _NEW_RE.search(norm):
             return FastMatch("pawn.new", {}, 1.0)
+        if _READ_RE.search(norm) and self._last_display():
+            return FastMatch("pawn.read", {}, 1.0)
         if self.in_conversation:
             if _LOCK_RE.search(norm):
                 return FastMatch("pawn.lock", {}, 1.0)
@@ -266,6 +276,27 @@ class PawnCommand(Command):
             self.turns = []
         self._open(ctx, conversation)
         return ctx.t("Ok, nuova conversazione.", "Okay, new conversation.")
+
+    @intent(
+        "pawn.read",
+        "the user wants the details pawn showed on the screen read aloud",
+        examples=("leggimelo tutto", "leggi il resto", "read it all"),
+        phrase=False,
+    )
+    def read_screen(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        display = self._last_display()
+        if not display:
+            return ctx.t("Non c'è altro da leggere.", "There's nothing more to read.")
+        if self.in_conversation:
+            self.mark_active()
+        return speakable(display) or ctx.t("Non c'è altro da leggere.", "There's nothing more to read.")
+
+    def _last_display(self) -> str:
+        with self._lock:
+            for turn in reversed(self.turns):
+                if turn.get("who") == "pawn":
+                    return str(turn.get("display") or "")
+        return ""
 
     def _conversation_key(self, ctx: CommandContext, new: bool = False) -> tuple[str, bool]:
         """The key for this wake's turns, and whether it continues earlier talk.
@@ -497,6 +528,7 @@ class PawnCommand(Command):
         cue.daemon = True
         cue.start()
         controls: list[str] = []
+        display: Optional[str] = None
         try:
             extra: dict[str, Any] = {"device_id": self.device_id} if self.device_id else {}
             model = str(self.config.get("model") or "").strip()
@@ -512,6 +544,7 @@ class PawnCommand(Command):
             )
             reply = answer.text.strip() or ctx.t("Non ho una risposta.", "I have no answer.")
             controls = list(answer.controls)
+            display = answer.display
             with self._lock:
                 if self.conversation == conversation:
                     self.last_turn_at = self.clock()
@@ -525,7 +558,10 @@ class PawnCommand(Command):
         if "lock" in controls and self.access == "full":
             logger.info("pawn agent asked to lock full access")
             self._relock()
-        self.turns.append({"who": "pawn", "text": reply})
+        turn = {"who": "pawn", "text": reply}
+        if display:
+            turn["display"] = display  # shown under the spoken reply, never spoken
+        self.turns.append(turn)
         if "end" in controls:
             logger.info("pawn agent asked to end the conversation")
             self._end(ctx)
@@ -665,6 +701,32 @@ def _first_sentence(text: str, limit: int = 160) -> str:
     match = re.match(r"(.+?[.!?])(?:\s|$)", text)
     out = match.group(1) if match else text
     return out if len(out) <= limit else out[: limit - 1].rstrip() + "…"
+
+
+_FENCE_RE = re.compile(r"```.*?```", re.S)
+_TABLE_RULE_RE = re.compile(r"^\s*\|?[\s:-]+(\|[\s:-]+)+\|?\s*$")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_WIKI_LINK_RE = re.compile(r"\[\[(?:[^\]|]+\|)?([^\]]+)\]\]")
+_LIST_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)]|#{1,6})\s+")
+_EMPH_RE = re.compile(r"(\*\*|__|\*|_|~~|`)(?=\S)(.+?)(?<=\S)\1")
+
+
+def speakable(markdown: str) -> str:
+    """Screen Markdown → text for TTS: no symbols, one sentence per line/row."""
+    text = _FENCE_RE.sub(" ", markdown or "")
+    text = _WIKI_LINK_RE.sub(r"\1", _MD_LINK_RE.sub(r"\1", text))
+    text = re.sub(r"https?://\S+", "", text)
+    lines = []
+    for raw in text.splitlines():
+        if not raw.strip() or _TABLE_RULE_RE.match(raw):
+            continue
+        line = _LIST_RE.sub("", raw)
+        if "|" in line:
+            line = ", ".join(c.strip() for c in line.strip().strip("|").split("|") if c.strip())
+        line = _EMPH_RE.sub(r"\2", line).strip()
+        if line:
+            lines.append(line if line[-1] in ".!?…:;," else line + ".")
+    return " ".join(lines)
 
 
 def _spawn(fn: Callable[[], None]) -> None:

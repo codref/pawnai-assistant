@@ -21,6 +21,7 @@ class FakeClient:
         self.reply, self.fail = reply, fail
         self.controls: list[str] = []
         self.calls: list[dict[str, Any]] = []
+        self.display: str | None = None
 
     def voice(self, conversation, message, *, access="chat", lang="it", on_progress=None, **extra):
         self.calls.append({"conversation": conversation, "message": message, "access": access, **extra})
@@ -28,7 +29,7 @@ class FakeClient:
             on_progress("Using skill sessions…")
         if self.fail:
             raise PawnError("unreachable")
-        return VoiceAnswer(self.reply, access=access, controls=list(self.controls))
+        return VoiceAnswer(self.reply, access=access, controls=list(self.controls), display=self.display)
 
     def session(self, device_id, *, lang="it", new=False):  # unregistered in these tests
         raise AssertionError("no device id: the session endpoint must not be called")
@@ -494,3 +495,45 @@ def test_client_session_payload_and_golden_reply(monkeypatch):
     assert sent[0] == ("http://pawn/v1/pawn/voice/session", {"device_id": "dev1", "lang": "en"})
     assert sent[1][1] == {"device_id": "dev1", "lang": "it", "new": True}
     assert info["conversation"].startswith("voice:") and info["resumed"] is True
+
+
+# ------------------------------------------------------------------ screen text (display)
+
+
+def test_screen_text_is_shown_under_the_reply(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    pawn.client.reply = "Hai tre sessioni. Il resto è sullo schermo."
+    pawn.client.display = "- **Demo** con Sean\n- Standup"
+    router.handle("che sessioni ho")
+    last = ctx.ui.data(CHAT_WIDGET)["turns"][-1]
+    assert last == {"who": "pawn", "text": "Hai tre sessioni. Il resto è sullo schermo.",
+                    "display": "- **Demo** con Sean\n- Standup"}
+    pawn.client.display = None
+    router.handle("grazie")
+    assert "display" not in ctx.ui.data(CHAT_WIDGET)["turns"][-1]
+
+
+def test_read_it_all_speaks_the_screen_text(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    assert router.handle("leggimelo tutto").reply == "Non c'è altro da leggere."
+    pawn.client.display = "## Sessioni\n- **Demo** con Sean\n\n| giorno | ore |\n|---|---|\n| lunedì | 2 |"
+    router.handle("che sessioni ho")
+    calls = len(pawn.client.calls)
+    res = router.handle("Leggimelo tutto.")
+    assert res.intent == "pawn.read"
+    assert res.reply == "Sessioni. Demo con Sean. giorno, ore. lunedì, 2."
+    assert len(pawn.client.calls) == calls and ctx.floor == "pawn"
+    # Also right after the next wake, before saying "parliamo".
+    router.handle("fine conversazione")
+    assert router.handle("read it all").intent == "pawn.read"
+
+
+@pytest.mark.parametrize("text", ["Leggimi le notizie.", "Read the book about cats."])
+def test_reading_requests_still_go_to_the_agent(env, text):
+    _ctx, router, pawn = env
+    router.handle("parliamo")
+    pawn.client.display = "- x"
+    router.handle("dimmi")
+    assert router.handle(text).source == "floor", text
