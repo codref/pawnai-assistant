@@ -406,3 +406,48 @@ def test_edge_client_errors(server) -> None:
     assert down.value.unreachable
     with pytest.raises(EdgeError):
         EdgeClient("").health()
+
+
+# ---------------------------------------------------------------------- per-role breakers
+
+
+def test_model_error_trips_only_its_role_but_unreachable_trips_all() -> None:
+    client = FakeClient()
+    clock = Clock()
+    breaker = CircuitBreaker(clock)
+    gates = {
+        role: RemoteGate(client, breaker, down_unreachable_s=60, down_error_s=20, role=role)
+        for role in ("llm", "tts", "asr")
+    }
+    gates["llm"].failed(EdgeError("timeout: timed out"))
+    assert gates["llm"].unavailable() is not None
+    assert gates["tts"].unavailable() is None and gates["asr"].unavailable() is None
+    gates["asr"].failed(EdgeError("unreachable: refused", unreachable=True))
+    assert all(g.unavailable() is not None for g in gates.values())
+    gates["tts"].ok()  # any success clears the server-wide trip
+    assert gates["tts"].unavailable() is None and gates["asr"].unavailable() is None
+    assert gates["llm"].unavailable() is not None  # its own model error still counts
+    clock.t += 21
+    assert gates["llm"].unavailable() is None
+
+
+def test_hub_uses_one_gate_per_role_and_reports_down() -> None:
+    hub = RemoteHub(BackendSettings(server_url="http://pawn", intent_model="a@x", phrase_model="a@y"), client=FakeClient())
+    assert {g.role for g in hub.gates.values()} == {"llm", "tts", "asr"}
+    assert hub.down() is None
+    hub.gates["llm"].failed(EdgeError("HTTP 502"))
+    assert hub.down().startswith("llm: HTTP 502")
+
+
+def test_warm_async_names_the_models(monkeypatch) -> None:
+    client = FakeClient()
+    seen: list = []
+    client.warm = lambda parts, **kw: seen.append((parts, kw))
+    hub = RemoteHub(
+        BackendSettings(server_url="http://pawn", intent_model="a@x", phrase_model="a@y", asr_model="base"),
+        client=client,
+    )
+    started = []
+    monkeypatch.setattr(threading, "Thread", lambda target, **_kw: SimpleNamespace(start=lambda: started.append(target())))
+    hub.warm_async(["llm", "asr"])
+    assert seen == [(["asr", "llm"], {"models": ["a@x", "a@y"], "asr_model": "base"})]

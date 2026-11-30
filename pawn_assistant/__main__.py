@@ -913,8 +913,9 @@ def backends_check(config: Optional[str] = _CONFIG_OPT) -> None:
 
     intents = CommandRegistry(config=settings.commands, state_path=None).intents()
     def _warm():
-        c.warm(["llm", "tts", "asr"])
-        return "ok", None
+        models = [m for m in dict.fromkeys((cfg.intent_model, cfg.phrase_model)) if m]
+        c.warm(["llm", "tts", "asr"], models=models, asr_model=cfg.asr_model)
+        return "ok", ", ".join(models) or None
 
     probe("health", lambda: (f"{c.health():.0f} ms", None))
     probe("warm", _warm)

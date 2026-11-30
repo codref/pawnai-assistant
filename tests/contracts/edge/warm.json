@@ -1,4 +1,8 @@
 {
-  "request": {"parts": ["llm", "tts", "asr", "bogus"]},
+  "request": {
+    "parts": ["llm", "tts", "asr", "bogus"],
+    "models": ["ollama@gemma3:1b", "ollama@gemma3:4b"],
+    "asr_model": "small"
+  },
   "response": {"ok": true, "parts": ["llm", "tts", "asr"]}
 }

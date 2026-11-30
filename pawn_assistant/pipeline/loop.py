@@ -438,7 +438,7 @@ class WakeLoop:
                 lead = chain.first()
                 out[f"{key}_backend"] = getattr(lead, "id", None)
         remote = getattr(self, "remote", None)
-        out["remote_down"] = remote.gate.unavailable() if remote is not None and remote.cfg.configured else None
+        out["remote_down"] = remote.down() if remote is not None and remote.cfg.configured else None
         return out
 
     def backend_detail(self) -> dict[str, Any]:

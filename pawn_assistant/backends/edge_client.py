@@ -112,8 +112,14 @@ class EdgeClient:
         """pawn-server catalog: ``{default, background, models: [{id, ...}]}``."""
         return self._json("GET", "/v1/pawn/models", None, self.timeouts.json_s) or {}
 
-    def warm(self, parts: list[str]) -> None:
-        self._json("POST", "/v1/pawn/edge/warm", {"parts": list(parts)}, self.timeouts.json_s)
+    def warm(self, parts: list[str], *, models: list[str] | None = None, asr_model: str = "") -> None:
+        """Ask the server to load what the next turn will use (returns at once)."""
+        payload: dict[str, Any] = {"parts": list(parts)}
+        if models:
+            payload["models"] = list(models)
+        if asr_model:
+            payload["asr_model"] = asr_model
+        self._json("POST", "/v1/pawn/edge/warm", payload, self.timeouts.json_s)
 
     def intent(self, system: str, text: str, schema: dict, *, model: str = "") -> dict:
         payload: dict[str, Any] = {"system": system, "text": text, "schema": schema}
@@ -125,7 +131,11 @@ class EdgeClient:
         return out
 
     def phrase(self, messages: list[dict[str, str]], *, model: str = "", **sampling: Any) -> Iterator[str]:
-        """Yield text deltas. Raises :class:`EdgeError` before the first one on failure."""
+        """Yield text deltas. Raises :class:`EdgeError` before the first one on failure.
+
+        A stream that ends without any text is a failure too (a reasoning model
+        that spent ``max_tokens`` thinking), so the caller can fall back.
+        """
         payload: dict[str, Any] = {"messages": messages}
         payload.update({k: v for k, v in sampling.items() if v is not None})
         if model:
@@ -133,19 +143,23 @@ class EdgeClient:
         body = json.dumps(payload).encode("utf-8")
         headers = self._headers("text/event-stream", "application/json")
         resp = self._open("POST", "/v1/pawn/edge/phrase", body, headers, self.timeouts.phrase_first_token_s)
+        produced = False
         with resp:
             try:
                 for event, data in iter_sse(iter(resp.readline, b"")):
                     if event == "delta":
                         text = str(data.get("text") or "")
                         if text:
+                            produced = True
                             yield text
                     elif event == "error":
                         raise EdgeError(str(data.get("message") or "phrase error"))
                     elif event == "done":
-                        return
+                        break
             except (TimeoutError, OSError) as exc:
                 raise EdgeError(f"timeout: {exc}") from exc
+        if not produced:
+            raise EdgeError(f"{model or 'remote model'} returned no text")
 
     def asr(self, wav: bytes, *, language: str = "", prompt: str = "", model: str = "") -> dict:
         boundary = uuid.uuid4().hex

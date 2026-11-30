@@ -127,8 +127,9 @@ def test_asr_and_warm_golden(client) -> None:
     body = _Handler.seen[-1][1]
     for name in ("file", "language", "prompt", "model"):
         assert f'name="{name}"'.encode() in body
-    client.warm(["llm", "tts", "asr"])
-    assert json.loads(_Handler.seen[-1][1]) == {"parts": ["llm", "tts", "asr"]}
+    want = WARM["request"]
+    client.warm(want["parts"], models=want["models"], asr_model=want["asr_model"])
+    assert json.loads(_Handler.seen[-1][1]) == want
 
 
 def test_remote_asr_backend_reads_text(client) -> None:

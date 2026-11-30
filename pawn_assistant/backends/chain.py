@@ -35,28 +35,46 @@ class ChainStatus:
 
 
 class RemoteGate:
-    """``unavailable()`` + breaker bookkeeping shared by the remote backends."""
+    """``unavailable()`` + breaker bookkeeping for one remote role (llm / tts / asr).
 
-    def __init__(self, client: Any, breaker: CircuitBreaker, *, down_unreachable_s: float, down_error_s: float) -> None:
+    An unreachable server trips the server-wide key, so every role skips it.
+    Any other failure (a slow or broken model) trips only this role's key, so a
+    timed-out phrasing model doesn't push TTS and ASR onto the local models.
+    """
+
+    def __init__(
+        self,
+        client: Any,
+        breaker: CircuitBreaker,
+        *,
+        down_unreachable_s: float,
+        down_error_s: float,
+        role: str = "",
+    ) -> None:
         self.client = client
         self.breaker = breaker
         self.down_unreachable_s = down_unreachable_s
         self.down_error_s = down_error_s
+        self.role = role
         self.on_trip: list[Callable[[str], None]] = []
 
     @property
-    def key(self) -> str:
+    def server_key(self) -> str:
         return getattr(self.client, "server_url", "") or "remote"
+
+    @property
+    def key(self) -> str:
+        return f"{self.server_key}#{self.role}" if self.role else self.server_key
 
     def unavailable(self) -> str | None:
         if not getattr(self.client, "configured", False):
             return "no server configured"
-        return self.breaker.open(self.key)
+        return self.breaker.open(self.server_key) or (self.breaker.open(self.key) if self.role else None)
 
     def failed(self, exc: EdgeError) -> None:
         down = self.down_unreachable_s if exc.unreachable else self.down_error_s
-        self.breaker.trip(self.key, str(exc), down)
-        logger.warning("remote backend down for %.0f s: %s", down, exc)
+        self.breaker.trip(self.server_key if exc.unreachable else self.key, str(exc), down)
+        logger.warning("remote %s down for %.0f s: %s", self.role or "server", down, exc)
         for fn in self.on_trip:
             try:
                 fn(str(exc))
@@ -64,6 +82,7 @@ class RemoteGate:
                 logger.exception("breaker trip hook failed")
 
     def ok(self) -> None:
+        self.breaker.reset(self.server_key)
         self.breaker.reset(self.key)
 
 

@@ -26,12 +26,28 @@ class RemoteHub:
         self.cfg = cfg
         self.client = client or EdgeClient(cfg.server_url, cfg.token, cfg.timeouts)
         self.breaker = CircuitBreaker()
-        self.gate = RemoteGate(
+        self.gate = self._gate("")  # server-wide: warm-up, "is the server up"
+        self.gates = {role: self._gate(role) for role in ("llm", "tts", "asr")}
+
+    def _gate(self, role: str) -> RemoteGate:
+        return RemoteGate(
             self.client,
             self.breaker,
-            down_unreachable_s=cfg.down_unreachable_s,
-            down_error_s=cfg.down_error_s,
+            down_unreachable_s=self.cfg.down_unreachable_s,
+            down_error_s=self.cfg.down_error_s,
+            role=role,
         )
+
+    def down(self) -> str | None:
+        """Why the server (or one of its roles) is being skipped right now."""
+        why = self.gate.unavailable()
+        if why is not None:
+            return why
+        for role, gate in self.gates.items():
+            why = gate.unavailable()
+            if why is not None:
+                return f"{role}: {why}"
+        return None
 
     @classmethod
     def from_settings(cls, settings: Any) -> RemoteHub:
@@ -43,9 +59,11 @@ class RemoteHub:
         if not parts or self.gate.unavailable() is not None:
             return
 
+        models = [m for m in dict.fromkeys((self.cfg.intent_model, self.cfg.phrase_model)) if m]
+
         def _run() -> None:
             try:
-                self.client.warm(parts)
+                self.client.warm(parts, models=models, asr_model=self.cfg.asr_model)
             except EdgeError as exc:
                 self.gate.failed(exc)
 
@@ -76,7 +94,7 @@ def make_llm(settings: Any, intents: Iterable[Any], hub: RemoteHub | None = None
         if name == REMOTE:
             backends.append(
                 RemoteIntentLLM(
-                    hub.gate,
+                    hub.gates["llm"],
                     intents=intents,
                     intent_model=hub.cfg.intent_model,
                     phrase_model=hub.cfg.phrase_model,
@@ -109,7 +127,7 @@ def make_tts(settings: Any, hub: RemoteHub | None = None, **overrides: Any) -> A
 
     speed = 1.0 / float(settings.tts_length_scale or 1.0)
     backends = [
-        RemoteTTS(hub.gate, voice=hub.cfg.remote_voice, speed=speed, language=settings.reply_language)
+        RemoteTTS(hub.gates["tts"], voice=hub.cfg.remote_voice, speed=speed, language=settings.reply_language)
         if name == REMOTE
         else _Local(_local())
         for name in hub.cfg.tts
@@ -138,7 +156,7 @@ def make_asr(settings: Any, hub: RemoteHub | None = None) -> Any:
 
     backends = [
         RemoteASR(
-            hub.gate,
+            hub.gates["asr"],
             model=hub.cfg.asr_model,
             language=settings.asr_language,
             initial_prompt=settings.asr_initial_prompt,
