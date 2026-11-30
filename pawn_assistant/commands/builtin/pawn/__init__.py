@@ -5,6 +5,13 @@ takes the floor, so every utterance goes to pawn-server ``/v1/pawn/voice``
 and the loop keeps listening after each reply (no wake word) until silence or
 "fine conversazione".
 
+The conversation outlives the floor: ending it (silence, "fine conversazione")
+only hands the mic back to the wake word. The next "parliamo" picks the same
+topic up — a registered device asks pawn-server for its rolling session
+(``/v1/pawn/voice/session``, rolled over after the server's idle window), an
+unregistered one reuses its local key for ``session_idle_hours``.
+"Nuova conversazione" / "cambiamo argomento" starts afresh.
+
 Access starts as ``chat`` (no tools). "Sblocca le sessioni" opens a keypad;
 the right code (``commands.pawn.unlock_code``) switches the conversation to
 ``full`` until it ends, the user says "blocca", or ``unlock_max_minutes``.
@@ -66,6 +73,20 @@ _END_SHORT_RE = re.compile(
     r"\b(?:\w*ermat[aio]|ferm\w*|stop\w*|basta|esci|smettila|zitt[oa]|silenzio"
     r"|arrivederci|a dopo|bye|goodbye|shut up|quiet)\b"
 )
+# Whole utterance only: inside a conversation anything else goes to the agent,
+# and "forget about the meeting, what's next?" is a question, not a reset.
+_NEW_RE = re.compile(
+    r"^(?:(?:ok|okay|allora|senti|dai|pawn)\s+)*(?:"
+    r"(?:(?:facciamo|iniziamo|inizia|apri|avvia|start|begin|let\s?s\s+start)\s+)?"
+    r"(?:una\s+|un\s+|a\s+)?(?:nuova|un\s?altra|altra|new|another)\s+"
+    r"(?:conversazione|chiacchierata|conversation|chat)"
+    r"|ricominciamo(?:\s+da\s+capo)?|start\s+(?:over|again)"
+    r"|(?:cambiamo|cambia|change)\s+(?:the\s+)?(?:argomento|discorso|subject|topic)"
+    r"|new\s+(?:subject|topic)"
+    r"|dimentica(?:\s+tutto)?(?:\s+quello\s+che\s+ci\s+siamo\s+detti)?"
+    r"|forget\s+(?:about\s+)?(?:it|that|everything)"
+    r")(?:\s+(?:per\s+favore|please|grazie))?$"
+)
 _UNLOCK_RE = re.compile(r"\b(?:sblocca\w*|unlock\w*)\b")
 _PHONE_RE = re.compile(r"\b(?:telefon\w*|cellulare|smartphone|phone)\b")
 _RESUME_RE = re.compile(
@@ -93,6 +114,8 @@ class VoiceBackend(Protocol):
         on_progress: Optional[Callable[[str], None]] = ...,
     ) -> VoiceAnswer: ...
 
+    def session(self, device_id: str, *, lang: str = ..., new: bool = ...) -> dict: ...
+
 
 ACCESS_POLL_S = 1.0
 
@@ -109,7 +132,14 @@ class PawnCommand(Command):
         self.clock: Callable[[], float] = time.monotonic
         self.cue: Callable[[], None] = _thinking_cue
         self._lock = threading.RLock()
+        # Server conversation key. Survives the end of a conversation so the
+        # next wake continues the topic; `active` is whether we hold the floor.
         self.conversation: Optional[str] = None
+        self.active = False
+        # True once the floor is released: the next start re-asks the server
+        # (it may have rolled the session over meanwhile).
+        self.stale = True
+        self.last_turn_at = 0.0
         self.access = "chat"
         self.unlocked_until = 0.0
         self.failures = 0
@@ -156,6 +186,10 @@ class PawnCommand(Command):
         return float(self.config.get("followup_timeout_s") or 8) * 1000.0
 
     @property
+    def session_idle_s(self) -> float:
+        return float(self.config.get("session_idle_hours") or 8) * 3600.0
+
+    @property
     def thinking_cue_s(self) -> float:
         return float(self.config.get("thinking_cue_s") or 4.0)
 
@@ -167,9 +201,11 @@ class PawnCommand(Command):
 
     @property
     def in_conversation(self) -> bool:
-        return self.conversation is not None
+        return self.active and self.conversation is not None
 
     def fast_match(self, norm: str) -> Optional[FastMatch]:
+        if _NEW_RE.search(norm):
+            return FastMatch("pawn.new", {}, 1.0)
         if self.in_conversation:
             if _LOCK_RE.search(norm):
                 return FastMatch("pawn.lock", {}, 1.0)
@@ -210,14 +246,74 @@ class PawnCommand(Command):
     def start(self, slots: dict[str, Any], ctx: CommandContext) -> str:
         if not self.client.configured:
             return ctx.t("Il server di pawn non è configurato.", "The pawn server is not configured.")
-        self._open(ctx, f"voice:{uuid.uuid4().hex[:12]}")
+        conversation, resumed = self._conversation_key(ctx)
+        self._open(ctx, conversation)
+        if resumed:
+            return ctx.t("Riprendiamo. Dimmi.", "Picking up where we left off.")
         return ctx.t("Dimmi.", "I'm listening.")
+
+    @intent(
+        "pawn.new",
+        "the user wants a new conversation with the pawn agent, forgetting the current topic",
+        examples=("nuova conversazione", "cambiamo argomento", "ricominciamo da capo", "new conversation"),
+        phrase=False,
+    )
+    def new_conversation(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        if not self.client.configured:
+            return ctx.t("Il server di pawn non è configurato.", "The pawn server is not configured.")
+        conversation, _ = self._conversation_key(ctx, new=True)
+        with self._lock:
+            self.turns = []
+        self._open(ctx, conversation)
+        return ctx.t("Ok, nuova conversazione.", "Okay, new conversation.")
+
+    def _conversation_key(self, ctx: CommandContext, new: bool = False) -> tuple[str, bool]:
+        """The key for this wake's turns, and whether it continues earlier talk.
+
+        Mirrors the Android client: the key is reused while the floor is held;
+        at a new wake a registered device asks pawn-server for its rolling
+        session, an unregistered one keeps its local key until it idles out.
+        """
+        with self._lock:
+            current, stale = self.conversation, self.stale
+            had_turns = bool(self.turns) or self.last_turn_at > 0
+        if not new and current and not stale:
+            return current, False
+        if self.device_id:
+            try:
+                info = self.client.session(self.device_id, lang=ctx.lang, new=new)
+                key = str(info.get("conversation") or "")
+                if key.startswith("voice:"):
+                    resumed = bool(info.get("resumed")) and int(info.get("turns") or 0) > 0
+                    logger.info("pawn session %s (resumed=%s)", key, resumed)
+                    return key, resumed and not new
+                logger.warning("pawn session: bad conversation %r", key)
+            except PawnError as exc:
+                logger.warning("pawn session: %s — using a local key", exc)
+        idle = self.last_turn_at > 0 and self.clock() - self.last_turn_at > self.session_idle_s
+        if current and not new and not idle:
+            return current, had_turns
+        if current and new:
+            self._reset_remote(ctx, current)
+        with self._lock:
+            self.last_turn_at = 0.0
+        return f"voice:{uuid.uuid4().hex[:12]}", False
+
+    def _reset_remote(self, ctx: CommandContext, conversation: str) -> None:
+        """Best effort: tell pawn-server to drop a conversation's history."""
+        try:
+            self.client.voice(conversation, "/reset", lang=ctx.lang)
+        except PawnError as exc:
+            logger.debug("pawn reset of %s failed: %s", conversation, exc)
 
     def _open(self, ctx: CommandContext, conversation: str) -> None:
         with self._lock:
+            if conversation != self.conversation:
+                self.turns = []  # another topic: the earlier transcript doesn't apply
             self.conversation = conversation
+            self.active = True
+            self.stale = False
             self._relock()
-            self.turns = []
             ctx.floor = self.name
             ctx.floor_listen_ms = self.followup_ms
             self.mark_active()
@@ -315,7 +411,7 @@ class PawnCommand(Command):
         with self._lock:
             if self.access_request == request_id:
                 self.access_request = None
-            if self.conversation != conversation or conversation is None:
+            if not self.active or self.conversation != conversation or conversation is None:
                 return status  # the conversation ended meanwhile: grant nothing
             if status == "approved":
                 minutes = float(req.get("minutes") or self.unlock_max_s / 60)
@@ -388,7 +484,7 @@ class PawnCommand(Command):
 
     def converse(self, text: str, ctx: CommandContext) -> str:
         conversation = self.conversation
-        if conversation is None:
+        if conversation is None or not self.active:
             return ""
         self.mark_active()
         access = "full" if self._is_unlocked() else "chat"
@@ -403,6 +499,9 @@ class PawnCommand(Command):
         controls: list[str] = []
         try:
             extra: dict[str, Any] = {"device_id": self.device_id} if self.device_id else {}
+            model = str(self.config.get("model") or "").strip()
+            if model:
+                extra["model"] = model
             answer = self.client.voice(
                 conversation,
                 text,
@@ -413,21 +512,24 @@ class PawnCommand(Command):
             )
             reply = answer.text.strip() or ctx.t("Non ho una risposta.", "I have no answer.")
             controls = list(answer.controls)
+            with self._lock:
+                if self.conversation == conversation:
+                    self.last_turn_at = self.clock()
         except PawnError as exc:
             logger.warning("pawn voice turn failed: %s", exc)
             reply = ctx.t("Pawn non risponde.", "Pawn is not answering.")
         finally:
             cue.cancel()
-        if self.conversation != conversation:  # ended meanwhile
+        if not self.active or self.conversation != conversation:  # ended meanwhile
             return reply
         if "lock" in controls and self.access == "full":
             logger.info("pawn agent asked to lock full access")
             self._relock()
+        self.turns.append({"who": "pawn", "text": reply})
         if "end" in controls:
             logger.info("pawn agent asked to end the conversation")
             self._end(ctx)
             return reply
-        self.turns.append({"who": "pawn", "text": reply})
         self._push_chat(ctx, status=ctx.t("in ascolto", "listening"))
         return reply
 
@@ -525,11 +627,14 @@ class PawnCommand(Command):
         self.unlocked_until = 0.0
 
     def _end(self, ctx: CommandContext) -> None:
+        """Release the floor. The conversation key and transcript stay: the
+        next wake continues the topic (access never survives a wake)."""
         with self._lock:
-            self.conversation = None
+            self.active = False
+            self.stale = True
             self.access_request = None
             self._relock()
-            self.turns = []
+            self.turns = self.turns[-MAX_TURNS_SHOWN:]
             if ctx.floor == self.name:
                 ctx.floor = None
         ctx.ui.close(KEYPAD_WIDGET)

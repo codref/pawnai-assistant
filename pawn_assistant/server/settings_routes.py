@@ -115,7 +115,11 @@ def install_settings_routes(
         from pawn_assistant.backends import EdgeError, RemoteHub
 
         hub = RemoteHub.from_settings(config.settings)
-        picked = {"intent": hub.cfg.intent_model, "phrase": hub.cfg.phrase_model}
+        picked = {
+            "intent": hub.cfg.intent_model,
+            "phrase": hub.cfg.phrase_model,
+            "conversation": hub.cfg.conversation_model,
+        }
         if not hub.cfg.configured:
             return {"online": False, "error": "no pawn-server configured", "picked": picked, "models": []}
         try:

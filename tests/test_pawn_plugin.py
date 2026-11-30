@@ -22,13 +22,16 @@ class FakeClient:
         self.controls: list[str] = []
         self.calls: list[dict[str, Any]] = []
 
-    def voice(self, conversation, message, *, access="chat", lang="it", on_progress=None):
-        self.calls.append({"conversation": conversation, "message": message, "access": access})
+    def voice(self, conversation, message, *, access="chat", lang="it", on_progress=None, **extra):
+        self.calls.append({"conversation": conversation, "message": message, "access": access, **extra})
         if on_progress:
             on_progress("Using skill sessions…")
         if self.fail:
             raise PawnError("unreachable")
         return VoiceAnswer(self.reply, access=access, controls=list(self.controls))
+
+    def session(self, device_id, *, lang="it", new=False):  # unregistered in these tests
+        raise AssertionError("no device id: the session endpoint must not be called")
 
 
 class Clock:
@@ -336,3 +339,158 @@ def test_agent_lock_control_relocks(env):
     pawn.client.controls = []
     router.handle("e ora?")
     assert pawn.client.calls[-1]["access"] == "chat"
+
+
+def test_conversation_model_is_sent_with_each_turn(env):
+    _ctx, router, pawn = env
+    router.handle("Pawn, iniziamo una conversazione")
+    router.handle("come stai")
+    assert "model" not in pawn.client.calls[-1]  # empty → the server picks
+    pawn.config["model"] = "ollama@gemma4:26b"
+    router.handle("e adesso?")
+    assert pawn.client.calls[-1]["model"] == "ollama@gemma4:26b"
+
+
+def test_client_puts_model_in_the_voice_payload(monkeypatch):
+    import json
+    import urllib.request
+
+    from pawn_assistant.commands.builtin.pawn.client import PawnClient
+
+    sent = []
+
+    def fake_urlopen(req, timeout=None):
+        sent.append(json.loads(req.data))
+        raise OSError("stop here")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    client = PawnClient("http://pawn", token="t")
+    for model in (None, "openrouter@z-ai/glm-5.3-flash"):
+        with pytest.raises(PawnError):
+            client.voice("voice:x", "ciao", model=model)
+    assert "model" not in sent[0]
+    assert sent[1]["model"] == "openrouter@z-ai/glm-5.3-flash"
+
+
+# ------------------------------------------------------------------ rolling conversation (no device id)
+
+
+def test_conversation_continues_across_wakes(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    router.handle("mi chiamo Davide")
+    key = pawn.client.calls[-1]["conversation"]
+    router.handle("fine conversazione")
+    assert ctx.floor is None and not pawn.in_conversation
+
+    res = router.handle("parliamo")
+    assert res.reply == "Riprendiamo. Dimmi."
+    router.handle("come mi chiamo?")
+    assert pawn.client.calls[-1]["conversation"] == key
+    turns = ctx.ui.data(CHAT_WIDGET)["turns"]
+    assert [t["text"] for t in turns][:2] == ["mi chiamo Davide", "Ciao, eccomi."]
+
+
+def test_unlock_does_not_survive_a_wake(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    router.handle("sblocca le sessioni")
+    pawn.on_ui_action(KEYPAD_WIDGET, "submit", {"code": "4321"})
+    pawn.on_ui_action(CHAT_WIDGET, "close", {})
+    router.handle("parliamo")
+    router.handle("ciao")
+    assert pawn.client.calls[-1]["access"] == "chat"
+
+
+def test_local_key_rolls_over_after_idle(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    router.handle("ciao")
+    key = pawn.client.calls[-1]["conversation"]
+    router.handle("fine conversazione")
+    pawn.clock.t += 8 * 3600 + 1
+    assert router.handle("parliamo").reply == "Dimmi."
+    router.handle("ciao")
+    assert pawn.client.calls[-1]["conversation"] != key
+    assert len(ctx.ui.data(CHAT_WIDGET)["turns"]) == 2
+
+
+@pytest.mark.parametrize("in_conversation", [True, False])
+def test_new_conversation_resets_and_forgets(env, in_conversation):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    router.handle("ciao")
+    old = pawn.client.calls[-1]["conversation"]
+    if not in_conversation:
+        router.handle("fine conversazione")
+    res = router.handle("nuova conversazione")
+    assert res.intent == "pawn.new" and res.reply == "Ok, nuova conversazione."
+    assert pawn.client.calls[-1] == {"conversation": old, "message": "/reset", "access": "chat"}
+    assert ctx.floor == "pawn" and ctx.ui.data(CHAT_WIDGET)["turns"] == []
+    router.handle("ciao")
+    assert pawn.client.calls[-1]["conversation"] not in (old, None)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Nuova conversazione.",
+        "Facciamo una nuova chiacchierata.",
+        "Cambiamo argomento.",
+        "Ricominciamo da capo.",
+        "Dimentica tutto quello che ci siamo detti.",
+        "New conversation, please.",
+        "Start over.",
+        "Change the subject.",
+        "Forget everything.",
+    ],
+)
+def test_new_phrasings(env, text):
+    _ctx, router, _ = env
+    router.handle("parliamo")
+    assert router.handle(text).intent == "pawn.new", text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Forget about the meeting, what's next?",
+        "Ho una nuova idea per la conversazione di ieri.",
+        "Di che argomento parlavamo?",
+    ],
+)
+def test_questions_not_mistaken_for_new(env, text):
+    _ctx, router, _ = env
+    router.handle("parliamo")
+    assert router.handle(text).source == "floor", text
+
+
+def test_client_session_payload_and_golden_reply(monkeypatch):
+    import io
+    import json
+    import urllib.request
+    from pathlib import Path
+
+    from pawn_assistant.commands.builtin.pawn.client import PawnClient
+
+    golden = (Path(__file__).parent / "contracts" / "voice" / "session.json").read_bytes()
+    sent = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        sent.append((req.full_url, json.loads(req.data)))
+        return Resp(golden)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    client = PawnClient("http://pawn", token="t")
+    info = client.session("dev1", lang="en")
+    client.session("dev1", new=True)
+    assert sent[0] == ("http://pawn/v1/pawn/voice/session", {"device_id": "dev1", "lang": "en"})
+    assert sent[1][1] == {"device_id": "dev1", "lang": "it", "new": True}
+    assert info["conversation"].startswith("voice:") and info["resumed"] is True

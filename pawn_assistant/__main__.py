@@ -873,7 +873,11 @@ def backends_models(config: Optional[str] = _CONFIG_OPT) -> None:
     except EdgeError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(1) from exc
-    picked = {"intent": hub.cfg.intent_model, "phrase": hub.cfg.phrase_model}
+    picked = {
+        "intent": hub.cfg.intent_model,
+        "phrase": hub.cfg.phrase_model,
+        "conversation": hub.cfg.conversation_model,
+    }
     table = Table(title=f"pawn-server models — {hub.cfg.server_url}")
     for col in ("id", "provider", "roles"):
         table.add_column(col)
@@ -884,7 +888,10 @@ def backends_models(config: Optional[str] = _CONFIG_OPT) -> None:
             roles.append("server default")
         table.add_row(mid, str(entry.get("provider") or ""), ", ".join(roles))
     console.print(table)
-    console.print("[dim]pick per role in YAML: backends.models.intent / backends.models.phrase[/]")
+    console.print(
+        "[dim]pick per role in YAML: backends.models.intent / backends.models.phrase / "
+        "commands.pawn.model (conversation)[/]"
+    )
 
 
 @backends_app.command("check")

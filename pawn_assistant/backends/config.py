@@ -68,6 +68,7 @@ class BackendSettings:
     intent_model: str = ""
     phrase_model: str = ""
     asr_model: str = ""
+    conversation_model: str = ""  # commands.pawn.model (agent turns, /v1/pawn/voice)
     remote_voice: str = ""
     language: str = "it"
     down_unreachable_s: float = 60.0
@@ -86,7 +87,9 @@ class BackendSettings:
         pawn = commands.get("pawn") if isinstance(commands, Mapping) else None
         pawn = pawn if isinstance(pawn, Mapping) else {}
         lang = getattr(settings, "asr_language", None) or getattr(settings, "reply_language", "it") or "it"
-        return cls.from_mapping(raw, fallback_url=pawn.get("server_url"), fallback_token=pawn.get("token"), language=lang)
+        out = cls.from_mapping(raw, fallback_url=pawn.get("server_url"), fallback_token=pawn.get("token"), language=lang)
+        out.conversation_model = str(pawn.get("model") or "").strip()
+        return out
 
     @classmethod
     def from_mapping(

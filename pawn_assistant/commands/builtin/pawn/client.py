@@ -1,7 +1,8 @@
 """Minimal client for pawn-server's voice endpoints (stdlib only).
 
-``POST /v1/pawn/voice`` (SSE turn), plus the hand-off and phone-approved
-access calls. Protocol: pawnai ``docs/VOICE_PROTOCOL.md``; golden transcripts
+``POST /v1/pawn/voice`` (SSE turn), the rolling session
+(``/v1/pawn/voice/session``), plus the hand-off and phone-approved access
+calls. Protocol: pawnai ``docs/VOICE_PROTOCOL.md``; golden transcripts
 in ``tests/contracts/voice`` (synced from pawnai, never edit them here).
 """
 
@@ -88,10 +89,15 @@ class PawnClient:
         lang: str = "it",
         on_progress: Optional[Callable[[str], None]] = None,
         device_id: Optional[str] = None,
+        model: Optional[str] = None,
     ) -> VoiceAnswer:
         payload = {"conversation": conversation, "message": message, "access": access, "lang": lang}
         if device_id:
             payload["device_id"] = device_id
+        if model:
+            # Catalog id (provider@model). pawn-server honours it when
+            # devices.allow_device_model is on, else uses devices.voice_model.
+            payload["model"] = model
         body = json.dumps(payload).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
@@ -133,6 +139,14 @@ class PawnClient:
             raise PawnError(f"HTTP {exc.code}" + (f": {detail}" if detail else ""), status=exc.code) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise PawnError(f"unreachable: {exc}") from exc
+
+    def session(self, device_id: str, *, lang: str = "it", new: bool = False) -> dict:
+        """This device's rolling conversation: resumed within the server's idle
+        window, or a fresh one (``new``). 404 → unknown device."""
+        body: dict[str, Any] = {"device_id": device_id, "lang": lang}
+        if new:
+            body["new"] = True
+        return self._json("POST", "/v1/pawn/voice/session", body) or {}
 
     def active_thread(self, exclude_device: Optional[str] = None) -> Optional[dict]:
         """The newest voice conversation another assistant could hand over (or None)."""

@@ -197,13 +197,23 @@ commands:
     # POST /v1/pawn/voice; "parliamo" starts a conversation.
     server_url: http://192.168.1.61:8000
     token: ""
+    # Model for conversations: a pawn-server catalog id (provider@model, see
+    # `pawn-assistant backends models`), like the picker in the pawn chat UI.
+    # Empty → the server's devices.voice_model, else its background model.
+    # Ignored by the server when devices.allow_device_model is false.
+    model: ""
     # Keypad code for "sblocca le sessioni" → full agent access (all skills
     # and tools) until the conversation ends or unlock_max_minutes pass.
     unlock_code: "1234"
     unlock_max_minutes: 15
     lockout_s: 60          # keypad disabled after 3 wrong codes
     timeout_s: 90          # per agent turn
-    followup_timeout_s: 8  # silence after a reply that ends the conversation
+    followup_timeout_s: 8  # silence after a reply that hands back to the wake word
+    # The topic carries over to the next "parliamo": a registered laptop
+    # resumes pawn-server's rolling session (server devices.session_idle_hours);
+    # an unregistered one keeps its local key this long after the last turn.
+    # "Nuova conversazione" / "cambiamo argomento" starts afresh.
+    session_idle_hours: 8
     thinking_cue_s: 4      # soft blip if pawn is still thinking
     # Once registered (`pawn-assistant device register`), turns carry this
     # laptop's device id: "continua qui" takes over the phone's conversation
