@@ -12,7 +12,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
@@ -108,3 +108,23 @@ def restore_backup(path: Path) -> bool:
         return False
     os.replace(backup, path)
     return True
+
+
+def import_section(
+    target: Path, key: str, source: Path, *, force: bool = False, fix: Optional[Callable[[Any], None]] = None
+) -> Optional[Path]:
+    """Copy the whole YAML *source* into *target* as top-level ``key:`` (comments kept).
+
+    *fix* may adjust the loaded mapping in place before it is written.
+
+    Raises ``FileExistsError`` when *target* already has ``key`` and not *force*.
+    Returns the backup path of *target* (None for a new file).
+    """
+    data = load(target)
+    if key in data and not force:
+        raise FileExistsError(f"{target} already has a `{key}:` section")
+    incoming = load(source)
+    if fix is not None:
+        fix(incoming)
+    data[key] = incoming
+    return write(target, data)

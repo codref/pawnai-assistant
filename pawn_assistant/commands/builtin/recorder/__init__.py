@@ -1,9 +1,15 @@
-"""Recorder plugin: drive ``pawnai-recorder serve`` by voice and from the HUD.
+"""Recorder plugin: session recording by voice and from the HUD.
+
+By default (``commands.recorder.mode: embedded``) the recorder runs inside this
+process (:mod:`.local`): one service, no ``pawnai-recorder serve`` needed. Its own
+settings are the top-level ``recorder:`` section of the same YAML; its loopback API
+stays up on ``recorder.api.bind`` for the Obsidian plugin. ``mode: remote`` follows an
+external ``pawnai-recorder serve`` at ``url`` / ``token`` instead.
 
 Voice: "inizia a registrare", "ferma la registrazione", "aggiungi una nota …",
 "fai uno screenshot", "stai registrando?". The HUD gets a live ``recorder`` status
 (REC chip, orb ring) from :class:`RecorderRelay` and a session window while a take
-runs. Config: ``commands.recorder`` (url, token, enabled).
+runs. Plugin config: ``commands.recorder`` (enabled, mode, url, token).
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from pawn_assistant.commands.base import SLOT_STR, Command, CommandContext, inte
 from pawn_assistant.commands.text import FastMatch
 
 from .client import RecorderClient, RecorderError
+from .local import DEFAULT_BIND, LocalRecorderClient, RecorderHost, api_settings, load_section
 from .relay import RecorderRelay
 
 logger = logging.getLogger(__name__)
@@ -26,6 +33,21 @@ _NOTE_RE = re.compile(
     r"^(?:aggiungi (?:una )?nota|prendi nota|annota|segna|nota|add (?:a )?note|take (?:a )?note|note)"
     r"(?: che| di| che dice)?[ :]+(?P<text>.+)$"
 )
+# "registra la riunione come standup", "start recording as weekly sync"
+_START_AS_RE = re.compile(
+    r"^(?:inizia a registrare|avvia la registrazione|inizia la registrazione|registra(?: la riunione| la sessione)?"
+    r"|start recording|record(?: the meeting| the session)?)"
+    r"(?: come| con nome| chiamata| nella sessione| as| named| called| into(?: session)?)[ :]+(?P<name>.+)$"
+)
+_COMBINED_RE = re.compile(
+    r"^(?P<verb>crea|ricrea|rimuovi|elimina|scarica|create|recreate|remove|unload)"
+    r" (?:il |the )?(?:sink combinato|combined sink|sink combined)$"
+)
+_COMBINED_VERBS = {
+    "crea": "create", "create": "create",
+    "ricrea": "recreate", "recreate": "recreate",
+    "rimuovi": "remove", "elimina": "remove", "scarica": "remove", "remove": "remove", "unload": "remove",
+}
 
 
 def _clock(seconds: float, lang: str) -> str:
@@ -40,15 +62,25 @@ def _clock(seconds: float, lang: str) -> str:
     return f"{m} minutes" if m else f"{s % 60} seconds"
 
 
+def _settings_path(path: Any):
+    """PAWN's YAML: the one ``serve`` loaded, else where the settings UI creates it."""
+    from pathlib import Path
+
+    from pawn_assistant.configui.assistant import DEFAULT_PATH
+
+    return Path(str(path)).expanduser() if path else DEFAULT_PATH
+
+
 class RecorderCommand(Command):
     name = "recorder"
     title = "Recorder"
-    description = "Session recording with pawnai-recorder: start and stop takes, notes, screenshots."
+    description = "Session recording: start and stop takes, notes, screenshots."
     order = 80  # after the everyday intents: keeps their prompt neighbourhood unchanged
 
     def __init__(self) -> None:
         super().__init__()
-        self.client = RecorderClient()
+        self.client: Any = RecorderClient()
+        self.host: Optional[RecorderHost] = None
         self.relay: Optional[RecorderRelay] = None
         self.enabled = True
         self._closer: Optional[threading.Timer] = None
@@ -57,15 +89,45 @@ class RecorderCommand(Command):
 
     def configure(self, cfg: dict[str, Any]) -> None:
         super().configure(cfg)
-        self.client = RecorderClient(
-            str(self.config.get("url") or "http://127.0.0.1:8765"),
-            str(self.config.get("token") or ""),
-        )
         self.enabled = bool(self.config.get("enabled", True))
+        self.mode = str(self.config.get("mode") or "embedded").lower()
+        if self.mode == "remote":
+            self.host = None
+            self.client = RecorderClient(
+                str(self.config.get("url") or "http://127.0.0.1:8765"),
+                str(self.config.get("token") or ""),
+            )
+        else:
+            # The YAML path comes with setup(ctx) (ctx.config_path).
+            self.host = RecorderHost(None)
+            self.client = LocalRecorderClient(self.host)
+
+    @property
+    def embedded(self) -> bool:
+        return self.host is not None
+
+    def attach_to_service(self, settings_path: Any = None) -> None:
+        """One-shot CLI processes (``ask``): drive the recorder a running ``serve`` hosts.
+
+        Uses its loopback API (``recorder.api.bind`` / ``token``) instead of starting a
+        second recorder here.
+        """
+        if self.host is None:
+            return
+        self.host = None
+        try:
+            bind, token = api_settings(load_section(_settings_path(settings_path)))
+        except Exception:  # noqa: BLE001
+            logger.debug("recorder api settings not read", exc_info=True)
+            bind, token = DEFAULT_BIND, ""
+        self.client = RecorderClient(f"http://{bind or DEFAULT_BIND}", token)
 
     def setup(self, ctx: CommandContext) -> None:
         if not self.enabled:
             return
+        if self.host is not None:
+            self.host.settings_path = _settings_path(ctx.config_path)
+            self.host.start()
         # Late-bound: the loop wires ctx.ui.emit to the HUD socket.
         self.relay = RecorderRelay(self.client, lambda p: ctx.ui.emit(p), on_change=self._on_change)
         self.relay.start()
@@ -73,6 +135,8 @@ class RecorderCommand(Command):
     def shutdown(self) -> None:
         if self.relay is not None:
             self.relay.stop()
+        if self.host is not None:
+            self.host.stop()
 
     @property
     def status(self) -> dict[str, Any]:
@@ -124,6 +188,12 @@ class RecorderCommand(Command):
         m = _NOTE_RE.match(norm)
         if m and m.group("text").strip():
             return FastMatch("recording.note", {"text": m.group("text").strip()}, 1.0)
+        m = _START_AS_RE.match(norm)
+        if m and m.group("name").strip():
+            return FastMatch("recording.start", {"name": m.group("name").strip()}, 1.0)
+        m = _COMBINED_RE.match(norm)
+        if m:
+            return FastMatch("recording.combined", {"action": _COMBINED_VERBS[m.group("verb")]}, 1.0)
         return None
 
     def _fail(self, exc: RecorderError, ctx: CommandContext) -> str:
@@ -137,7 +207,8 @@ class RecorderCommand(Command):
 
     @intent(
         "recording.start",
-        "the user wants to start recording the meeting",
+        "the user wants to start recording the meeting (session name if said)",
+        slots={"name": SLOT_STR},
         examples=(
             "inizia a registrare",
             "inizia la registrazione",
@@ -145,16 +216,50 @@ class RecorderCommand(Command):
             "registra la riunione",
             "start recording",
         ),
+        fewshot=(
+            ("registra la riunione come standup", {"name": "standup"}),
+            ("start recording as weekly sync", {"name": "weekly sync"}),
+        ),
     )
     def start(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        name = str(slots.get("name") or "").strip() or None
         try:
-            self.client.start()
+            snap = self.client.start(name)
         except RecorderError as exc:
             if exc.status == 409:
                 return ctx.t("Sto già registrando.", "I'm already recording.")
             return self._fail(exc, ctx)
         self.mark_active()
+        if name:
+            label = str(snap.get("session_label") or name)
+            return ctx.t(f"Registrazione avviata in {label}.", f"Recording started in {label}.")
         return ctx.t("Registrazione avviata.", "Recording started.")
+
+    @intent(
+        "recording.combined",
+        "the user wants to create, recreate or remove the combined mic+speaker sink",
+        slots={"action": SLOT_STR},
+        examples=("crea il sink combinato", "rimuovi il sink combinato", "create the combined sink"),
+        fewshot=(
+            ("ricrea il sink combinato", {"action": "recreate"}),
+            ("togli il sink combinato", {"action": "remove"}),
+        ),
+        phrase=False,
+    )
+    def combined(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        action = str(slots.get("action") or "create").strip().lower()
+        action = _COMBINED_VERBS.get(action, action)
+        if action not in ("create", "recreate", "remove"):
+            action = "create"
+        try:
+            self.client.combined(action)
+        except RecorderError as exc:
+            if exc.status == 409:
+                return ctx.t("Prima ferma la registrazione.", "Stop the recording first.")
+            return self._fail(exc, ctx)
+        if action == "remove":
+            return ctx.t("Sink combinato rimosso.", "Combined sink removed.")
+        return ctx.t("Sink combinato pronto.", "Combined sink ready.")
 
     @intent(
         "recording.stop",

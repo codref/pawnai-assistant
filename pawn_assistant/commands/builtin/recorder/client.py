@@ -16,6 +16,17 @@ class RecorderError(Exception):
         self.payload = payload or {}
 
 
+def start_body(label: Optional[str], sink: Optional[str], device_id: Optional[int]) -> dict:
+    """``/sessions/start`` body. ``session_label`` is always sent (null = auto name);
+    a source is sent only when chosen, so the recorder falls back to ``capture.*``."""
+    body: dict = {"session_label": (label or "").strip() or None}
+    if sink:
+        body["sink"] = sink
+    elif device_id is not None:
+        body["device_id"] = int(device_id)
+    return body
+
+
 class RecorderClient:
     def __init__(self, url: str = "http://127.0.0.1:8765", token: str = "", timeout: float = 5.0) -> None:
         self.url = url.rstrip("/")
@@ -51,8 +62,14 @@ class RecorderClient:
     def status(self) -> dict:
         return self.call("GET", "/status")
 
-    def start(self, label: Optional[str] = None) -> dict:
-        return self.call("POST", "/sessions/start", {"session_label": label} if label else {}, timeout=30)
+    def start(
+        self,
+        label: Optional[str] = None,
+        sink: Optional[str] = None,
+        device_id: Optional[int] = None,
+    ) -> dict:
+        """Begin a take. No label = auto-generated name; a past label adds to that session."""
+        return self.call("POST", "/sessions/start", start_body(label, sink, device_id), timeout=30)
 
     def stop(self) -> dict:
         return self.call("POST", "/sessions/stop", {}, timeout=120)
@@ -65,6 +82,25 @@ class RecorderClient:
 
     def screenshot(self) -> dict:
         return self.call("POST", "/sessions/screenshot", {}, timeout=30)
+
+    def sessions(self) -> dict:
+        return self.call("GET", "/sessions")
+
+    def devices(self) -> dict:
+        return self.call("GET", "/devices")
+
+    def sinks(self) -> dict:
+        return self.call("GET", "/sinks")
+
+    def capture(self) -> dict:
+        """``{defaults: {sink, device_id}, combined: {...}}``"""
+        return self.call("GET", "/capture")
+
+    def combined(self, action: Optional[str] = None, body: Optional[dict] = None) -> dict:
+        """combined_io status (no action) or create/recreate/remove/persist/unpersist."""
+        if action is None:
+            return self.call("GET", "/capture/combined")
+        return self.call("POST", f"/capture/combined/{action}", body or {}, timeout=30)
 
     # ------------------------------------------------------------------ events
 

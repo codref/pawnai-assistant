@@ -132,6 +132,9 @@ class CommandContext:
     # "stop"), and the loop re-opens the mic after each reply.
     floor: Optional[str] = None
     floor_listen_ms: float = 8000.0  # follow-up listen window before on_floor_timeout
+    # The YAML ``serve`` loaded (None = none found); plugins with their own
+    # sections in it (the recorder) read them from here.
+    config_path: Optional[str] = None
 
     def t(self, it: str, en: str) -> str:
         return it if self.lang == "it" else en

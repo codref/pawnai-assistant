@@ -1,15 +1,20 @@
 <script setup lang="ts">
 // Mast REC control: idle → a REC button that starts a take; recording → a live
 // "● REC hh:mm:ss · ch NN" chip (click stops); offline → greyed "REC ⨯".
+// Idle click opens the start popover (session name, source, combined sink);
+// shift-click, or `quick` (the pill window), starts right away with the defaults.
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import RecStartPopover from "@/components/RecStartPopover.vue";
 import { recorderApi } from "@/api/settings";
 import { errorText } from "@/api/http";
 import { onSecond } from "@/lib/ticker";
 import { fmtClock, useRecorder } from "@/stores/recorder";
 import { useLog } from "@/stores/log";
 
+const props = defineProps<{ quick?: boolean }>();
 const rec = useRecorder();
 const log = useLog();
+const menu = ref(false);
 const now = ref(Date.now());
 let stopTick: (() => void) | null = null;
 
@@ -30,11 +35,16 @@ const chunk = computed(() => {
   return String(list.length + 1).padStart(2, "0");
 });
 
-async function toggle() {
+async function toggle(ev: MouseEvent) {
   if (rec.busy) return;
+  if (!rec.recording && !props.quick && !ev.shiftKey) {
+    menu.value = !menu.value;
+    return;
+  }
   rec.busy = true;
   try {
-    await recorderApi.act(rec.recording ? "stop" : "start");
+    if (rec.recording) await recorderApi.act("stop");
+    else await recorderApi.start();
   } catch (e) {
     log.push("fault", `recorder: ${errorText(e)}`, [], "⚠");
   } finally {
@@ -51,12 +61,25 @@ async function toggle() {
     :class="{ on: rec.recording, off: !rec.online, busy: rec.busy }"
     :disabled="!rec.online || rec.busy"
     :aria-pressed="rec.recording"
-    :title="rec.online ? (rec.recording ? 'Stop recording' : 'Start recording') : 'Recorder not reachable'"
+    :title="rec.online ? (rec.recording ? 'Stop recording' : quick ? 'Start recording' : 'Start recording… (shift-click: start now)') : 'Recorder not reachable'"
+    :aria-haspopup="!quick && !rec.recording ? 'dialog' : undefined"
+    :aria-expanded="!quick && !rec.recording ? menu : undefined"
     @click="toggle"
   >
     <template v-if="!rec.online">REC ⨯</template>
     <template v-else-if="rec.recording"><i class="dot" aria-hidden="true" />REC {{ clock }} · ch {{ chunk }}</template>
     <template v-else><i class="dot idle" aria-hidden="true" />REC</template>
+    <q-menu
+      v-if="!quick"
+      v-model="menu"
+      no-parent-event
+      anchor="bottom left"
+      self="top left"
+      :offset="[0, 6]"
+      class="rec-menu"
+    >
+      <RecStartPopover v-if="menu" @started="menu = false" @cancel="menu = false" />
+    </q-menu>
   </button>
 </template>
 

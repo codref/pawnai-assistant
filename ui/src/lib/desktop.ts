@@ -19,7 +19,7 @@ export interface DesktopBridge {
   setPill(on: boolean): void;
   hide(): void;
   serviceStatus(): Promise<Record<string, string>>;
-  serviceAction(name: "assistant" | "recorder", action: "start" | "stop" | "restart"): Promise<Record<string, string>>;
+  serviceAction(name: "assistant", action: "start" | "stop" | "restart"): Promise<Record<string, string>>;
   onState?(fn: (state: string) => void): void;
 }
 

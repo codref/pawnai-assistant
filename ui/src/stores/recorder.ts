@@ -1,7 +1,7 @@
 // Live recorder state relayed by the assistant ({"type":"recorder"} messages):
 // drives the REC chip, the orb's recording ring, the session window and log lines.
 import { defineStore } from "pinia";
-import { computed, ref, shallowRef } from "vue";
+import { computed, markRaw, ref, shallowRef } from "vue";
 
 export interface RecChunk {
   index: number;
@@ -26,6 +26,10 @@ export interface RecStatus {
   received_at_ms?: number;
 }
 
+/** Waveform envelope kept for the HUD: linear 0..1 peaks, PEAKS_PER_SEC of them per second. */
+export const PEAKS_PER_SEC = 20;
+export const PEAK_HISTORY = 12 * PEAKS_PER_SEC;
+
 export const useRecorder = defineStore("recorder", () => {
   const status = shallowRef<RecStatus>({ reachable: false, recording: false, disabled: true });
   const receivedAt = ref(Date.now());
@@ -34,14 +38,26 @@ export const useRecorder = defineStore("recorder", () => {
   const failSeq = ref(0);
   const stopSeq = ref(0);
   const busy = ref(false);
+  // Not reactive on purpose: canvases read it per frame; peakTotal bumps on every push.
+  const peaks: number[] = markRaw([]);
+  const peakTotal = ref(0);
 
   const recording = computed(() => status.value.recording);
   const online = computed(() => status.value.reachable);
 
   function setStatus(s: RecStatus) {
+    if (s.recording && !status.value.recording) peaks.length = 0; // new take: fresh trace
     status.value = s;
     receivedAt.value = Date.now();
-    if (!s.recording) levelDb.value = -90;
+    if (!s.recording) levelDb.value = -90; // the last trace stays, frozen
+  }
+
+  function pushLevel(db: number, add: number[] = []) {
+    levelDb.value = Number.isFinite(db) ? db : -90;
+    if (!add.length) return;
+    peaks.push(...add);
+    if (peaks.length > PEAK_HISTORY) peaks.splice(0, peaks.length - PEAK_HISTORY);
+    peakTotal.value += add.length;
   }
 
   /** Elapsed seconds at `now` (advanced from the last status, no drift between pushes). */
@@ -59,7 +75,23 @@ export const useRecorder = defineStore("recorder", () => {
     return Math.max(0, Math.min(1, el / size));
   }
 
-  return { status, receivedAt, levelDb, shotSeq, failSeq, stopSeq, busy, recording, online, setStatus, elapsedAt, chunkProgressAt };
+  return {
+    status,
+    receivedAt,
+    levelDb,
+    peaks,
+    peakTotal,
+    shotSeq,
+    failSeq,
+    stopSeq,
+    busy,
+    recording,
+    online,
+    setStatus,
+    pushLevel,
+    elapsedAt,
+    chunkProgressAt,
+  };
 });
 
 export function fmtClock(sec: number): string {

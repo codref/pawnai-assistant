@@ -1,7 +1,8 @@
-// Settings UI API: both daemons share one shape (configui/spec.py on the server).
+// Settings UI API (configui/spec.py on the server). One YAML: the recorder's settings
+// are its `recorder.*` section.
 import { api } from "./http";
 
-export type Daemon = "assistant" | "recorder";
+export type Daemon = "assistant";
 export type Apply = "live" | "restart" | "next_session";
 export type Kind = "bool" | "int" | "float" | "str" | "text" | "enum" | "list" | "map" | "secret" | "device";
 
@@ -47,7 +48,6 @@ export interface SettingsDoc {
   overridden: string[];
   can_revert: boolean;
   restart_pending: string[];
-  recording?: boolean;
 }
 
 export interface DiffRow {
@@ -68,7 +68,6 @@ export interface SaveResult extends Partial<CheckResult> {
   saved: boolean;
   applied_live?: string[];
   restart_pending?: string[];
-  restart_when?: "now" | "after_session";
 }
 
 export interface Edit {
@@ -95,10 +94,43 @@ export const settingsApi = {
       "/api/voices",
     ),
   testVoice: (body: Record<string, unknown>) => api<{ synth_ms: number; duration_ms: number }>("POST", "/api/voices/test", body),
-  testS3: (changes: Record<string, unknown>) => api<{ ok: boolean; bucket?: string; error?: string | null }>("POST", "/api/settings/recorder/test-s3", { changes }),
+  testS3: (changes: Record<string, unknown>) => api<{ ok: boolean; bucket?: string; error?: string | null }>("POST", "/api/settings/assistant/test-s3", { changes }),
 };
+
+export interface RecStartBody {
+  /** Empty / null = auto-generated name; a past session's label adds this take to it. */
+  label?: string | null;
+  sink?: string | null;
+  device_id?: number | null;
+}
+
+export interface CombinedStatus {
+  available: boolean;
+  active: boolean;
+  monitor?: string;
+  persisted?: boolean;
+  config_file?: string;
+  loopbacks?: { module: string; source: string }[];
+  ensure_on_start?: boolean;
+  steps?: string[];
+  error?: string | null;
+}
+
+export type CombinedAction = "create" | "recreate" | "remove" | "persist" | "unpersist";
+
+export interface RecStartOptions {
+  recording: boolean;
+  sessions: { label: string; started_at?: string | null; takes: number; named: boolean }[];
+  devices: { id: number; name: string; is_default: boolean }[];
+  sinks: { name: string; monitor: string; description: string; state: string }[];
+  combined: CombinedStatus;
+  defaults: { sink?: string | null; device_id?: number | null };
+}
 
 export const recorderApi = {
   act: (action: "start" | "stop" | "flush" | "screenshot") => api("POST", `/api/recorder/${action}`, {}),
+  start: (body: RecStartBody = {}) => api("POST", "/api/recorder/start", { label: null, ...body }),
+  options: () => api<RecStartOptions>("GET", "/api/recorder/options"),
+  combined: (action: CombinedAction) => api<CombinedStatus>("POST", `/api/recorder/combined/${action}`, {}),
   note: (text: string) => api("POST", "/api/recorder/note", { text }),
 };

@@ -4,8 +4,12 @@
 import PresenceOrb from "@/components/PresenceOrb.vue";
 import RecChip from "@/components/RecChip.vue";
 import RecorderRing from "@/components/RecorderRing.vue";
+import RecWaveform from "@/components/RecWaveform.vue";
 import StateChip from "@/components/StateChip.vue";
 import { desktopBridge } from "@/lib/desktop";
+import { useRecorder } from "@/stores/recorder";
+
+const rec = useRecorder();
 
 function full() {
   desktopBridge()?.setPill(false);
@@ -17,7 +21,8 @@ function full() {
     <div class="pill-orb"><PresenceOrb><template #rings><RecorderRing /></template></PresenceOrb></div>
     <div class="pill-side">
       <StateChip />
-      <RecChip />
+      <RecChip quick />
+      <RecWaveform v-if="rec.recording" class="pill-wave" :seconds="4" :bar="2" />
     </div>
   </div>
 </template>
@@ -46,6 +51,11 @@ function full() {
   display: grid;
   gap: 0.35rem;
   justify-items: start;
+}
+.pill-wave {
+  height: 1.2rem;
+  width: 100%;
+  min-width: 8rem;
 }
 .pill-side :deep(button) {
   -webkit-app-region: no-drag;

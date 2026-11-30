@@ -1,16 +1,19 @@
 <script setup lang="ts">
-// Schema-driven settings for one daemon: navigate sections, edit, review the diff,
-// save (comments in the YAML are kept), then apply: live fields at once, the rest
-// after a restart (assistant: button; recorder: restarts itself when idle).
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+// Schema-driven settings: navigate sections, edit, review the diff, save (comments in
+// the YAML are kept), then apply: live fields at once, recorder.* (NEXT SESSION) when
+// the recorder reloads (at once, or when the running take stops), the rest after a
+// restart (button).
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { Dialog, Notify } from "quasar";
 import { socket } from "@/api/socket";
 import { errorText } from "@/api/http";
 import { settingsApi, type CheckResult, type Daemon, type FieldSpec, type SectionSpec, type SettingsDoc } from "@/api/settings";
 import { storedRef } from "@/lib/prefs";
+import { useRecorder } from "@/stores/recorder";
 import FieldInput from "./FieldInput.vue";
 
-const props = defineProps<{ daemon: Daemon }>();
+const props = defineProps<{ daemon: Daemon; focus?: string }>();
+const rec = useRecorder();
 
 const doc = ref<SettingsDoc | null>(null);
 const loadError = ref("");
@@ -30,7 +33,9 @@ async function load() {
   loading.value = true;
   loadError.value = "";
   try {
+    const first = !doc.value;
     doc.value = await settingsApi.get(props.daemon);
+    if (first && props.focus) void nextTick(() => jump(props.focus as string));
   } catch (e) {
     loadError.value = errorText(e);
     doc.value = null;
@@ -115,13 +120,12 @@ async function save() {
     review.value = null;
     discard();
     glitch.value++;
-    if (props.daemon === "recorder" && res.saved) {
+    if (res.saved && res.apply?.next_session?.length) {
       Notify.create({
         type: "info",
         message: "Recorder settings saved",
-        caption: res.restart_when === "after_session" ? "applied when the current take stops" : "the recorder restarts now",
+        caption: rec.recording ? "applied when the current take stops" : "the recorder reloads now",
       });
-      setTimeout(load, 2500);
     }
     await load();
   } catch (e) {
@@ -170,7 +174,7 @@ onBeforeUnmount(stopWatch);
 
 async function testS3() {
   s3Note.value = "testing…";
-  const changes = Object.fromEntries([...edits].filter(([p]) => p.startsWith("s3.")));
+  const changes = Object.fromEntries([...edits].filter(([p]) => p.startsWith("recorder.s3.")));
   try {
     const r = await settingsApi.testS3(changes);
     s3Note.value = r.ok ? `✓ bucket ${r.bucket} reachable` : `✕ ${r.error}`;
@@ -206,6 +210,7 @@ function jump(path: string) {
 }
 
 const restartPending = computed(() => doc.value?.restart_pending ?? []);
+const recorderDirty = computed(() => [...edits.keys(), ...resets].some((p) => p.startsWith("recorder.")));
 const overridden = computed(() => new Set(doc.value?.overridden ?? []));
 const applyLabel = { live: "LIVE", restart: "RESTART", next_session: "NEXT SESSION" } as const;
 const fmt = (v: unknown) => (v === null || v === undefined ? "∅" : typeof v === "object" ? JSON.stringify(v) : String(v));
@@ -222,8 +227,7 @@ defineExpose({ dirtyCount, discard });
   <div class="sf" :class="{ glitch: glitch }" :key="glitch">
     <div v-if="loading && !doc" class="sf-msg">loading…</div>
     <div v-else-if="loadError" class="sf-msg err">
-      <p>{{ daemon === "recorder" ? "Recorder not reachable" : "Settings unavailable" }}: {{ loadError }}</p>
-      <p v-if="daemon === 'recorder'" class="dim">Start it with <code>pawnai-recorder serve</code> (or the desktop app), and check the Recorder section of the assistant settings (URL, token).</p>
+      <p>Settings unavailable: {{ loadError }}</p>
       <button type="button" class="hud-btn" @click="load">Retry</button>
     </div>
     <template v-else-if="doc">
@@ -250,19 +254,19 @@ defineExpose({ dirtyCount, discard });
       </aside>
 
       <div class="sf-body">
-        <div v-if="restartPending.length && daemon === 'assistant'" class="sf-banner">
+        <div v-if="restartPending.length" class="sf-banner">
           <span>{{ restartPending.length }} saved change{{ restartPending.length > 1 ? "s" : "" }} wait for a restart: {{ restartPending.join(", ") }}</span>
           <button type="button" class="hud-btn" :disabled="restarting" @click="restart">{{ restarting ? "Restarting…" : "Restart PAWN" }}</button>
         </div>
-        <div v-if="daemon === 'recorder' && doc.recording" class="sf-banner">
-          <span>A take is running: saved changes apply when it stops (the recorder then restarts by itself).</span>
+        <div v-if="rec.recording && recorderDirty" class="sf-banner">
+          <span>A take is running: recorder changes apply when it stops (the recorder then reloads by itself).</span>
         </div>
 
         <section v-for="s in sections" :id="`sec-${s.path}`" :key="s.path" class="panel sf-sec">
           <header>
             <h2>{{ s.title }}</h2>
             <span class="sf-path">{{ s.path }}</span>
-            <template v-if="daemon === 'recorder' && s.path === 's3'">
+            <template v-if="s.path === 'recorder.s3'">
               <button type="button" class="hud-btn" @click="testS3">Test connection</button>
               <span class="sf-s3">{{ s3Note }}</span>
             </template>

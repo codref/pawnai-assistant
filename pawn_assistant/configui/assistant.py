@@ -37,10 +37,13 @@ class AssistantConfig:
         *,
         overrides: Optional[Mapping[str, Any]] = None,
         on_live: Optional[Callable[[Settings, list[str]], None]] = None,
+        on_saved: Optional[Callable[[list[str]], None]] = None,
     ) -> None:
         self.settings = settings  # the running instance (shared with the wake loop)
         self.overrides = {k: v for k, v in (overrides or {}).items() if v is not None}
         self.on_live = on_live or (lambda _s, _p: None)
+        # Every changed path after a write (the recorder reloads on ``recorder.*``).
+        self.on_saved = on_saved or (lambda _p: None)
         self.restart_pending: set[str] = set()
         self._lock = threading.Lock()
 
@@ -134,6 +137,11 @@ class AssistantConfig:
         self.restart_pending.update(levels["restart"])
         if applied:
             self.on_live(self.settings, applied)
+        if changed:
+            try:
+                self.on_saved(changed)
+            except Exception:  # noqa: BLE001
+                logger.exception("on_saved hook failed")
         return {
             "apply": levels,
             "applied_live": applied,

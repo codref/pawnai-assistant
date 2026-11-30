@@ -13,7 +13,8 @@ const DEFAULTS = Object.freeze({
   // Off by default: the HUD barely animates, and without it the shell uses ~60 MB less
   // (measured: tray ~240 MB vs ~300 MB PSS). Applied at the next start.
   hardwareAcceleration: false,
-  units: { assistant: "pawn-assistant.service", recorder: "pawnai-recorder.service" },
+  // One service: the assistant hosts the recorder in-process.
+  units: { assistant: "pawn-assistant.service" },
   hotkeys: { toggleHud: "Super+Alt+P", toggleRecording: "Super+Alt+R", pauseWake: "Super+Alt+W" },
   pillBounds: null,
 });
@@ -24,6 +25,8 @@ function merge(base, patch) {
     if (!(k in DEFAULTS)) continue; // unknown keys are dropped
     if (v && typeof v === "object" && !Array.isArray(v) && DEFAULTS[k] && typeof DEFAULTS[k] === "object") {
       out[k] = { ...base[k], ...v };
+      // Fixed-shape maps: keys no longer in DEFAULTS (e.g. the old units.recorder) are dropped.
+      if (k === "units") for (const u of Object.keys(out[k])) if (!(u in DEFAULTS[k])) delete out[k][u];
     } else {
       out[k] = v;
     }

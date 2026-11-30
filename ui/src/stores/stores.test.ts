@@ -129,3 +129,21 @@ describe("widgets", () => {
     expect(wm.get("b")?.closing).toBe(false);
   });
 });
+
+describe("recorder waveform peaks", () => {
+  it("keeps a bounded trace, cleared when a new take starts", async () => {
+    const { useRecorder, PEAK_HISTORY } = await import("./recorder");
+    const rec = useRecorder();
+    rec.setStatus({ reachable: true, recording: true });
+    rec.pushLevel(-30, [0.1, 0.2]);
+    expect(rec.levelDb).toBe(-30);
+    expect(rec.peaks).toEqual([0.1, 0.2]);
+    rec.pushLevel(-20, new Array(PEAK_HISTORY).fill(0.5));
+    expect(rec.peaks.length).toBe(PEAK_HISTORY);
+    expect(rec.peakTotal).toBe(PEAK_HISTORY + 2);
+    rec.setStatus({ reachable: true, recording: false });
+    expect(rec.peaks.length).toBe(PEAK_HISTORY); // frozen after stop
+    rec.setStatus({ reachable: true, recording: true });
+    expect(rec.peaks.length).toBe(0);
+  });
+});

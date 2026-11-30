@@ -73,7 +73,8 @@ export function installRecorderFeed(): void {
       const { type: _t, op: _o, ...s } = m;
       rec.setStatus(s as unknown as RecStatus);
     } else if (m.op === "level") {
-      rec.levelDb = Number(m.db ?? -90);
+      const peaks = Array.isArray(m.peaks) ? (m.peaks as unknown[]).map(Number).filter(Number.isFinite) : [];
+      rec.pushLevel(Number(m.db ?? -90), peaks);
     } else if (m.op === "event") {
       onRecorderEvent(m as unknown as RecEvent);
     }

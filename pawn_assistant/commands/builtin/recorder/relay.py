@@ -49,6 +49,16 @@ def status_of(snap: Optional[dict[str, Any]], reachable: bool) -> dict[str, Any]
     }
 
 
+def level_of(payload: dict[str, Any]) -> dict[str, Any]:
+    """The recorder's level (``db`` on its 0..120 scale = dBFS + 120) as HUD dBFS + peaks."""
+    try:
+        db = float(payload.get("db") or 0.0)
+    except (TypeError, ValueError):
+        db = 0.0
+    peaks = [min(1.0, max(0.0, float(p))) for p in payload.get("peaks") or [] if isinstance(p, (int, float))]
+    return {"db": round(max(-120.0, min(0.0, db - 120.0)), 1), "peaks": peaks}
+
+
 def diff_events(prev: Optional[dict[str, Any]], cur: dict[str, Any]) -> list[dict[str, Any]]:
     """Typed events between two snapshots (``prev`` None = first snapshot: nothing)."""
     if prev is None:
@@ -147,7 +157,7 @@ class RecorderRelay:
             self._emit_status()
             self.on_change(self.status, events)
         elif name == "level":
-            self.publish({"type": "recorder", "op": "level", "db": payload.get("db")})
+            self.publish({"type": "recorder", "op": "level", **level_of(payload)})
 
     def _emit_status(self) -> None:
         self.publish({"type": "recorder", "op": "status", **self.status})

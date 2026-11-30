@@ -229,8 +229,7 @@ function buildMenu(view) {
       label: "Services",
       submenu: [
         { label: "Restart assistant", click: () => serviceAction("assistant", "restart") },
-        { label: "Restart recorder", click: () => serviceAction("recorder", "restart") },
-        { label: "Start both", click: () => services.ensureStarted(settings.units) },
+        { label: "Start assistant", click: () => services.ensureStarted(settings.units) },
       ],
     },
     { type: "separator" },

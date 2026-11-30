@@ -23,7 +23,7 @@ async function patch(p: Partial<DesktopSettings>) {
   }
 }
 
-async function svc(name: "assistant" | "recorder", action: "start" | "stop" | "restart") {
+async function svc(name: "assistant", action: "start" | "stop" | "restart") {
   if (!bridge) return;
   services.value = await bridge.serviceAction(name, action);
 }
@@ -58,13 +58,13 @@ async function svc(name: "assistant" | "recorder", action: "start" | "stop" | "r
     </section>
     <section class="panel">
       <h2>Services</h2>
-      <q-toggle :model-value="s.manageServices" dark color="primary" label="Start the assistant and recorder services with the app (systemd --user)" @update:model-value="patch({ manageServices: $event })" />
+      <q-toggle :model-value="s.manageServices" dark color="primary" label="Start the assistant service (it includes the recorder) with the app (systemd --user)" @update:model-value="patch({ manageServices: $event })" />
       <dl>
         <template v-for="(state, name) in services" :key="name">
           <dt>{{ name }}</dt>
           <dd>
             {{ state }}
-            <button type="button" class="hud-btn" @click="svc(name as 'assistant' | 'recorder', 'restart')">Restart</button>
+            <button type="button" class="hud-btn" @click="svc(name as 'assistant', 'restart')">Restart</button>
           </dd>
         </template>
       </dl>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// /settings: assistant and recorder configuration (and the desktop app's own, when
-// running inside it). Esc or ◂ HUD goes back.
+// /settings: PAWN's configuration, recorder included (and the desktop app's own, when
+// running inside it). /settings/recorder opens the Recorder group. Esc or ◂ HUD goes back.
 import { computed, onBeforeUnmount, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import SettingsForm from "@/components/settings/SettingsForm.vue";
@@ -10,11 +10,12 @@ import { desktopBridge } from "@/lib/desktop";
 const route = useRoute();
 const router = useRouter();
 const tabs = computed(() => [
-  { id: "assistant", label: "Assistant" },
-  { id: "recorder", label: "Recorder" },
+  { id: "assistant", label: "PAWN" },
   ...(desktopBridge() ? [{ id: "desktop", label: "Desktop" }] : []),
 ]);
 const tab = computed(() => (tabs.value.some((t) => t.id === route.params.tab) ? String(route.params.tab) : "assistant"));
+// Old links to the separate recorder tab land on its sections.
+const focus = computed(() => (route.params.tab === "recorder" ? "commands.recorder" : ""));
 
 function go(id: string) {
   void router.replace(`/settings/${id}`);
@@ -42,7 +43,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKey));
     </header>
     <main class="sp-main">
       <DesktopSettings v-if="tab === 'desktop'" />
-      <SettingsForm v-else :key="tab" :daemon="tab as 'assistant' | 'recorder'" />
+      <SettingsForm v-else :key="tab" daemon="assistant" :focus="focus" />
     </main>
   </div>
 </template>

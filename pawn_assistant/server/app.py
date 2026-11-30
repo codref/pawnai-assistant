@@ -18,7 +18,7 @@ from pawn_assistant.config import Settings
 from pawn_assistant.pipeline.loop import WakeLoop
 from pawn_assistant.configui.assistant import AssistantConfig
 from pawn_assistant.server.hub import PROTOCOL_VERSION, Hub
-from pawn_assistant.server.recorder_routes import install_recorder_routes, recorder_status
+from pawn_assistant.server.recorder_routes import install_recorder_routes, recorder_status, reload_recorder
 from pawn_assistant.server.settings_routes import install_settings_routes
 from pawn_assistant.server.origin import SAFE_METHODS, allowed_origins, origin_allowed
 
@@ -71,7 +71,11 @@ def create_app(
         if "hud.idle_meter_hz" in paths:
             hub.set_idle_meter_hz(live.idle_meter_hz)
 
-    config_ui = AssistantConfig(settings, overrides=overrides, on_live=on_live)
+    def on_saved(paths: list[str]) -> None:
+        if any(p.startswith("recorder.") for p in paths):
+            reload_recorder(state["loop"])
+
+    config_ui = AssistantConfig(settings, overrides=overrides, on_live=on_live, on_saved=on_saved)
     state["config"] = config_ui
     install_settings_routes(app, config_ui, hub, lambda: state["loop"])
     install_recorder_routes(app, config_ui, lambda: state["loop"])
