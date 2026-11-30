@@ -59,10 +59,19 @@ def test_relay_publishes_status_and_events_and_marks_reachable():
     relay = RecorderRelay(client=None, publish=out.append)
     relay.handle("snapshot", snap())
     relay.handle("snapshot", snap(recording=True))
-    relay.handle("level", {"db": -32.5})
+    relay.handle("level", {"db": 87.5, "peaks": [0.1, 0.5]})
     ops = [(m["op"], m.get("name")) for m in out]
     assert ops == [("status", None), ("event", "session_started"), ("status", None), ("level", None)]
     assert relay.status["recording"] is True and relay.reachable
+    assert out[-1]["db"] == -32.5 and out[-1]["peaks"] == [0.1, 0.5]
+
+
+def test_level_of_maps_recorder_scale_to_dbfs_and_cleans_peaks():
+    from pawn_assistant.commands.builtin.recorder.relay import level_of
+
+    assert level_of({"db": 0}) == {"db": -120.0, "peaks": []}
+    assert level_of({"db": 130, "peaks": [2, -1, "x", 0.25]}) == {"db": 0.0, "peaks": [1.0, 0.0, 0.25]}
+    assert level_of({"db": None})["db"] == -120.0
 
 
 class FakeClient:
@@ -77,8 +86,11 @@ class FakeClient:
             raise self.fail
         return {"elapsed_sec": 754.0, "recording": True}
 
-    def start(self, label=None):
-        return self._do("start")
+    def start(self, label=None, sink=None, device_id=None):
+        return self._do("start", label)
+
+    def combined(self, action=None, body=None):
+        return self._do("combined", action)
 
     def stop(self):
         return self._do("stop")
@@ -103,9 +115,46 @@ def test_note_fast_match_extracts_text():
     assert cmd.fast_match("che ore sono") is None
 
 
+def test_start_and_sink_fast_matches():
+    cmd = RecorderCommand()
+    m = cmd.fast_match("registra la riunione come standup settimanale")
+    assert (m.intent, m.slots) == ("recording.start", {"name": "standup settimanale"})
+    m = cmd.fast_match("start recording as weekly sync")
+    assert m.slots == {"name": "weekly sync"}
+    assert cmd.fast_match("inizia a registrare") is None  # plain start goes through the matcher
+    assert cmd.fast_match("ricrea il sink combinato").slots == {"action": "recreate"}
+    assert cmd.fast_match("remove the combined sink").slots == {"action": "remove"}
+
+
+def test_start_body_always_carries_the_label():
+    from pawn_assistant.commands.builtin.recorder.client import start_body
+
+    assert start_body(None, None, None) == {"session_label": None}
+    assert start_body("  ", None, 4) == {"session_label": None, "device_id": 4}
+    assert start_body("demo", "combined_io.monitor", 4) == {"session_label": "demo", "sink": "combined_io.monitor"}
+
+
+def test_past_sessions_dedupes_by_label():
+    from pawn_assistant.server.recorder_routes import past_sessions
+
+    rows = past_sessions([
+        {"session_id": "2611", "session_label": "demo", "take_ids": ["2611", "2610"], "started_at": "b"},
+        {"session_id": "2609", "session_label": "demo", "started_at": "a"},
+        {"session_id": "2608", "session_label": "2608"},
+    ])
+    assert [r["label"] for r in rows] == ["demo", "2608"]
+    assert rows[0]["takes"] == 2 and rows[0]["named"] is True
+    assert rows[1]["named"] is False
+
+
 def test_intents_reply_and_map_errors():
     cmd, ctx = _cmd(FakeClient())
     assert cmd.start({}, ctx) == "Registrazione avviata."
+    assert cmd.client.calls[-1] == ("start", None)
+    assert cmd.start({"name": "standup"}, ctx) == "Registrazione avviata in standup."
+    assert cmd.client.calls[-1] == ("start", "standup")
+    assert cmd.combined({"action": "rimuovi"}, ctx) == "Sink combinato rimosso."
+    assert cmd.client.calls[-1] == ("combined", "remove")
     assert cmd.stop({}, ctx) == "Registrazione fermata dopo 12 minuti."
     assert cmd.note({"text": "chiamare Marco"}, ctx) == "Nota aggiunta."
     assert cmd.status_intent({}, ctx) == "Sì, registro da 12 minuti."

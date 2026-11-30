@@ -328,6 +328,7 @@ def test_callback_flushes_when_the_chunk_fills(tmp_path):
         upload_enabled=False,
         chunk_size=2,
     )
+    stream._accepting = True
     calls = []
     stream._create_chunk_saving_thread = lambda frames, count: calls.append((count, len(frames)))
     assert stream._fill_buffer(b"\x00\x00", 1, None, None)[1] == pyaudio.paContinue
@@ -335,6 +336,7 @@ def test_callback_flushes_when_the_chunk_fills(tmp_path):
     stream._fill_buffer(b"\x00\x00", 1, None, None)
     assert calls == [(1, 2)]
     assert stream._recording_frames == []
+    assert stream.level_trace.since(-1)[0] == 2  # one envelope bin per (tiny) block
 
 
 def test_add_note_is_logged_only_while_recording(tmp_path):

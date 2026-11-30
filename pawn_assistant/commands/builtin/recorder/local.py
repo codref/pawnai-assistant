@@ -26,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from .client import RecorderError
+from .client import RecorderError, start_body
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +127,7 @@ class RecorderHost:
     def _build(self) -> None:
         """New session + service + listener from the YAML. Runs on the audio thread."""
         from pawnai_recorder.core.config import AppConfig
-        from pawnai_recorder.server.runtime import build_session
+        from pawnai_recorder.server.runtime import build_session, capture_config
         from pawnai_recorder.server.service import RecorderService
 
         self._reload.clear()
@@ -140,7 +140,9 @@ class RecorderHost:
         session.bind_audio_thread()
         session.request_quit = None
         # Config editing goes through PAWN's settings UI, not the loopback /config routes.
-        service = RecorderService(session, cfg.get_log_path(cfg.get_output_dir()))
+        service = RecorderService(
+            session, cfg.get_log_path(cfg.get_output_dir()), capture=capture_config(cfg)
+        )
         with self._lock:
             self.session, self.service = session, service
             self._gen_stop = threading.Event()
@@ -242,8 +244,31 @@ class LocalRecorderClient:
     def status(self) -> dict:
         return self.call("GET", "/status")
 
-    def start(self, label: Optional[str] = None) -> dict:
-        return self.call("POST", "/sessions/start", {"session_label": label} if label else {})
+    def start(
+        self,
+        label: Optional[str] = None,
+        sink: Optional[str] = None,
+        device_id: Optional[int] = None,
+    ) -> dict:
+        return self.call("POST", "/sessions/start", start_body(label, sink, device_id))
+
+    def sessions(self) -> dict:
+        return self.call("GET", "/sessions")
+
+    def devices(self) -> dict:
+        return self.call("GET", "/devices")
+
+    def sinks(self) -> dict:
+        return self.call("GET", "/sinks")
+
+    def capture(self) -> dict:
+        """``{defaults: {sink, device_id}, combined: {...}}``"""
+        return self.call("GET", "/capture")
+
+    def combined(self, action: Optional[str] = None, body: Optional[dict] = None) -> dict:
+        if action is None:
+            return self.call("GET", "/capture/combined")
+        return self.call("POST", f"/capture/combined/{action}", body or {})
 
     def stop(self) -> dict:
         return self.call("POST", "/sessions/stop", {})

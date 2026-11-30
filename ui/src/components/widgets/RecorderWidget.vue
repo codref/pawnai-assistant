@@ -2,6 +2,7 @@
 // Recorder plugin: the "recorder" session window (opens when a take starts).
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { onSecond } from "@/lib/ticker";
+import RecWaveform from "@/components/RecWaveform.vue";
 import { fmtClock, type RecStatus } from "@/stores/recorder";
 import type { WidgetProps } from "./types";
 
@@ -45,6 +46,7 @@ function sendNote() {
         <span>{{ d.device_name }}</span>
       </div>
     </div>
+    <RecWaveform :class="{ 'rw-wave-off': !d.recording }" />
     <ol class="rw-chunks" aria-label="Chunks">
       <li v-for="c in chunks" :key="c.index" :data-status="c.status">
         <b>{{ String(c.index).padStart(2, "0") }}</b><span>{{ label(c.status) }}</span>
@@ -98,6 +100,10 @@ function sendNote() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.rw-wave-off {
+  opacity: 0.4;
+  filter: grayscale(1);
 }
 .rw-chunks {
   list-style: none;

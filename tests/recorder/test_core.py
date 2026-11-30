@@ -303,3 +303,60 @@ def test_s3_uploader_check_bucket(monkeypatch):
 
     uploader._client = DummyClient(succeed=False)
     assert uploader.check_bucket() is False
+
+
+def test_peak_bins_envelope_of_one_second_block():
+    import numpy as np
+    from pawnai_recorder.core.processing import peak_bins
+
+    block = np.zeros(16000, dtype=np.int16)
+    block[800:1600] = 16384  # the second 50 ms bin at half scale
+    block[-1] = -32768
+    peaks = peak_bins(block, 16000)
+    assert len(peaks) == 20
+    assert peaks[0] == 0.0 and peaks[1] == 0.5 and peaks[-1] == 1.0
+    assert peak_bins(np.zeros(0, dtype=np.int16), 16000) == []
+
+
+def test_level_trace_cursors():
+    from pawnai_recorder.core.processing import LevelTrace
+
+    trace = LevelTrace(maxlen=5)
+    assert trace.since(-1) == (0, [])
+    trace.push([0.1, 0.2, 0.3])
+    seq, got = trace.since(-1)
+    assert (seq, got) == (3, [0.1, 0.2, 0.3])
+    trace.push([0.4])
+    assert trace.since(seq) == (4, [0.4])
+    assert trace.since(4) == (4, [])
+    trace.push([0.5, 0.6, 0.7])  # overflows: only the last 5 kept
+    assert trace.since(0) == (7, [0.3, 0.4, 0.5, 0.6, 0.7])
+    assert trace.since(99) == (7, [0.3, 0.4, 0.5, 0.6, 0.7])  # cursor from another trace
+
+
+def test_microphone_buffer_scales_to_device_rate(tmp_path, monkeypatch):
+    """A 44.1 kHz device must still get 1-second buffers, so chunk_size=120
+    means 120 s per chunk and not 120 * 16000/44100 s."""
+    from pawnai_recorder.core import recording
+    from pawnai_recorder.core.config import CHUNK, RATE
+
+    opened = {}
+
+    class FakeAudio:
+        def get_device_info_by_index(self, index):
+            return {"defaultSampleRate": 44100.0, "name": "fake"}
+
+        def open(self, **kwargs):
+            opened.update(kwargs)
+            return object()
+
+    monkeypatch.setattr(recording, "shared_pyaudio", lambda: FakeAudio())
+    stream = recording.MicrophoneStream(
+        rate=RATE, output_dir=str(tmp_path) + "/", chunk_size=120,
+        device_id=0, upload_enabled=False,
+    )
+    stream.start_recording()
+
+    assert opened["rate"] == 44100
+    assert opened["frames_per_buffer"] == round(CHUNK * 44100 / RATE)
+    assert opened["frames_per_buffer"] / opened["rate"] == pytest.approx(CHUNK / RATE)

@@ -21,7 +21,7 @@ from loguru import logger
 from .service import ApiError, RecorderService
 from .settings import RecorderSettings
 
-LEVEL_INTERVAL_S = 0.5  # recorder input level on /events while recording
+LEVEL_INTERVAL_S = 0.25  # recorder input level (+ waveform peaks) on /events while recording
 KEEPALIVE_S = 15.0
 
 _MAX_BODY = 1_000_000
@@ -60,6 +60,7 @@ def iter_events(
     session.subscribe(on_change)
     last_write = time.monotonic()
     next_level = 0.0
+    cursor = -1  # first level after subscribing sends the buffered envelope
     try:
         while not stop.is_set():
             fired = changed.wait(timeout=0.1)
@@ -72,7 +73,12 @@ def iter_events(
                 last_write = now
             elif session.is_recording and now >= next_level:
                 next_level = now + LEVEL_INTERVAL_S
-                yield "level", {"db": round(float(session.db_level()), 1)}
+                level: dict = {"db": round(float(session.db_level()), 1)}
+                peaks_since = getattr(session, "level_peaks_since", None)
+                if peaks_since is not None:
+                    cursor, peaks = peaks_since(cursor)
+                    level["peaks"] = peaks[-4 * 20:]  # at most the last few seconds
+                yield "level", level
                 last_write = now
             elif now - last_write >= keepalive_s:
                 yield None, {}
@@ -199,6 +205,7 @@ def make_server(
     list_devices: Optional[Callable[[], list]] = None,
     list_sinks: Optional[Callable[[], list]] = None,
     settings: Optional[RecorderSettings] = None,
+    capture: Optional[dict] = None,
 ) -> RecorderHTTPServer:
     """Build a server. Call :meth:`serve_forever` from a background thread."""
     service = RecorderService(
@@ -207,6 +214,7 @@ def make_server(
         list_devices=list_devices,
         list_sinks=list_sinks,
         settings=settings,
+        capture=capture,
     )
     return RecorderHTTPServer((host, port), service, token)
 
@@ -220,6 +228,7 @@ def serve(
     stop: Optional[threading.Event] = None,
     ready: Optional[ReadyCallback] = None,
     settings: Optional[RecorderSettings] = None,
+    capture: Optional[dict] = None,
 ) -> bool:
     """Listen until *stop* is set, draining audio ops on this thread.
 
@@ -227,7 +236,7 @@ def serve(
     caller re-executes the process); that waits until no take is running.
     """
     restart = False
-    httpd = make_server(session, log_path, host, port, token, settings=settings)
+    httpd = make_server(session, log_path, host, port, token, settings=settings, capture=capture)
     worker = threading.Thread(
         target=httpd.serve_forever,
         name="recorder-http",

@@ -20,6 +20,8 @@ from pawn_assistant.commands.builtin.recorder.local import load_section
 from pawn_assistant.configui.assistant import AssistantConfig
 
 ACTIONS = {"start", "stop", "flush", "note", "screenshot"}
+COMBINED_ACTIONS = {"create", "recreate", "remove", "persist", "unpersist"}
+MAX_PAST_SESSIONS = 30
 
 
 def _plugin(wl: Any) -> Optional[RecorderCommand]:
@@ -53,13 +55,33 @@ def install_recorder_routes(app: FastAPI, config: AssistantConfig, loop: Callabl
     async def status() -> dict:
         return recorder_status(loop())
 
+    @app.get("/api/recorder/options")
+    async def options() -> dict:
+        """Everything the start popover needs in one call."""
+        c = client()
+        return await call(lambda: start_options(c))
+
+    @app.get("/api/recorder/combined")
+    async def combined_status() -> dict:
+        c = client()
+        return await call(lambda: c.combined())
+
+    @app.post("/api/recorder/combined/{action}")
+    async def combined_act(action: str, body: dict = Body(default={})) -> dict:
+        if action not in COMBINED_ACTIONS:
+            raise HTTPException(status_code=404)
+        c = client()
+        extra = {k: body[k] for k in ("mic", "speaker") if isinstance(body.get(k), str) and body[k]}
+        return await call(lambda: c.combined(action, extra))
+
     @app.post("/api/recorder/{action}")
     async def act(action: str, body: dict = Body(default={})) -> dict:
         if action not in ACTIONS:
             raise HTTPException(status_code=404)
         c = client()
         if action == "start":
-            return await call(lambda: c.start(body.get("label")))
+            label, sink, device_id = _start_args(body)
+            return await call(lambda: c.start(label, sink, device_id))
         if action == "note":
             text = str(body.get("text") or "").strip()
             if not text:
@@ -76,6 +98,66 @@ def install_recorder_routes(app: FastAPI, config: AssistantConfig, loop: Callabl
         if not isinstance(changes, dict):
             raise HTTPException(status_code=400, detail="expected {changes: {...}}")
         return await asyncio.to_thread(check_s3, config, changes)
+
+
+def _start_args(body: dict) -> tuple[Optional[str], Optional[str], Optional[int]]:
+    label = body.get("label")
+    if label is not None and not isinstance(label, str):
+        raise HTTPException(status_code=400, detail="label must be a string")
+    sink = body.get("sink")
+    if sink is not None and not isinstance(sink, str):
+        raise HTTPException(status_code=400, detail="sink must be a string")
+    device_id = body.get("device_id")
+    if device_id is not None and (isinstance(device_id, bool) or not isinstance(device_id, int)):
+        raise HTTPException(status_code=400, detail="device_id must be an integer")
+    return (label or "").strip() or None, sink or None, device_id
+
+
+def past_sessions(sessions: list) -> list[dict]:
+    """Names to attach a take to: one row per label, newest first."""
+    seen: dict[str, dict] = {}
+    for s in sessions:
+        label = str(s.get("session_label") or s.get("session_id") or "").strip()
+        if not label or label in seen:
+            continue
+        seen[label] = {
+            "label": label,
+            "started_at": s.get("started_at"),
+            "takes": len(s.get("take_ids") or []) or 1,
+            "named": bool(s.get("named")) or label != s.get("session_id"),
+        }
+        if len(seen) >= MAX_PAST_SESSIONS:
+            break
+    return list(seen.values())
+
+
+def start_options(c: Any) -> dict:
+    """Past session names, inputs, sinks, combined_io and the configured default source."""
+
+    def safe(fn: Callable[[], dict], key: str) -> list:
+        try:
+            return list(fn().get(key) or [])
+        except RecorderError:
+            return []
+
+    try:
+        capture = c.capture()
+    except RecorderError as exc:
+        capture = {"defaults": {}, "combined": {"available": False, "active": False, "error": exc.message}}
+    recording = bool(c.status().get("recording"))
+    # PortAudio enumeration opens the audio layer: skip it while a take holds it.
+    devices = [] if recording else [
+        {"id": d.get("id"), "name": d.get("name"), "is_default": bool(d.get("is_default"))}
+        for d in safe(c.devices, "devices")
+    ]
+    return {
+        "recording": recording,
+        "sessions": past_sessions(safe(c.sessions, "sessions")),
+        "devices": devices,
+        "sinks": safe(c.sinks, "sinks"),
+        "combined": capture.get("combined") or {},
+        "defaults": capture.get("defaults") or {},
+    }
 
 
 def reload_recorder(wl: Any) -> None:

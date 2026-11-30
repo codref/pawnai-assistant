@@ -33,6 +33,7 @@ from .jobs import (
     resolve_diarize_mode,
 )
 from .log import RecordingLogger
+from .processing import LevelTrace, peak_bins
 from .recording import MicrophoneStream
 from .s3_upload import S3Uploader
 
@@ -122,6 +123,7 @@ class SinkCapture:
         self._total_frames = 0
         self._chunk_started_at = datetime.datetime.now()
         self._db = 0.0
+        self.level_trace = LevelTrace()
         self._read_bytes = rate * 2
 
     @property
@@ -219,6 +221,7 @@ class SinkCapture:
                 self._db = max(0.0, min(120.0, db + 120))
             else:
                 self._db = 0.0
+            self.level_trace.push(peak_bins(audio, self._rate))
             with self._buf_lock:
                 self._read_buf.append(audio)
                 self._read_count += 1
@@ -421,6 +424,13 @@ class RecordingSession:
         if self._backend is None:
             return 0.0
         return float(self._backend.get_current_db_level())
+
+    def level_peaks_since(self, seq: int) -> tuple[int, list]:
+        """Waveform envelope (linear 0..1 peaks, 20/s) captured after cursor *seq*."""
+        trace = getattr(self._backend, "level_trace", None)
+        if trace is None:
+            return seq, []
+        return trace.since(seq)
 
     def subscribe(self, callback: Callable[[], None]) -> None:
         self._listeners.append(callback)

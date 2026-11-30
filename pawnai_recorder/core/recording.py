@@ -78,7 +78,7 @@ from .config import (
     MP3_REQUIRED_RATE, MP3_REQUIRED_CHANNELS,
     TIMESTAMP_FORMAT, DATETIME_FORMAT,
 )
-from .processing import apply_gain, calculate_db_level
+from .processing import LevelTrace, apply_gain, calculate_db_level, peak_bins
 from .config import AppConfig
 from .log import RecordingLogger
 from .queue_producer import SessionQueueProducer
@@ -430,6 +430,7 @@ class MicrophoneStream:
         self._upload_enabled = upload_enabled
         self._verbose = verbose
         self._current_db_level = 0
+        self.level_trace = LevelTrace()
         self._timestamp_format = timestamp_format
         self._datetime_format = datetime_format
 
@@ -521,7 +522,12 @@ class MicrophoneStream:
                 device_sample_rate = int(device_info.get('defaultSampleRate', self._rate))
                 device_name = device_info.get('name', 'Unknown')
 
-                # Update the rate to match device's native rate
+                # Update the rate to match device's native rate. Scale the
+                # buffer too: ``chunk_size`` counts buffers, so each buffer must
+                # keep its configured duration (CHUNK = 1 s at RATE) or chunks
+                # roll over early on 44.1/48 kHz devices.
+                if device_sample_rate != self._rate and self._rate:
+                    self._chunk = max(1, round(self._chunk * device_sample_rate / self._rate))
                 self._rate = device_sample_rate
                 self._session_started_at = datetime.datetime.now()
 
@@ -714,6 +720,7 @@ class MicrophoneStream:
         # Calculate and update dB level for display (on processed data)
         if self._show_level_meter:
             self._current_db_level = calculate_db_level(processed_data, sample_width=2)
+        self.level_trace.push(peak_bins(np.frombuffer(processed_data, dtype=np.int16), self._rate))
 
         saving_frames = None
         count = 0

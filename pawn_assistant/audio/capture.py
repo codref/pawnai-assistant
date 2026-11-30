@@ -358,7 +358,14 @@ class AudioCapture:
         return stream
 
     def _take_native_batch(self) -> np.ndarray:
-        """Pop pending native PCM + carry (caller holds ``_cond``)."""
+        """Pop pending native PCM + carry (caller holds ``_cond``).
+
+        Empty unless the callback queued new blocks: the carry alone (fewer
+        samples than one resampler step) would resample to nothing, and treating
+        it as work made :meth:`read` spin at 100% CPU instead of waiting.
+        """
+        if not self._native:
+            return np.zeros(0, dtype=np.float32)
         parts: list[np.ndarray] = []
         if self._native_carry.size:
             parts.append(self._native_carry)

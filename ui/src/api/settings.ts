@@ -97,7 +97,40 @@ export const settingsApi = {
   testS3: (changes: Record<string, unknown>) => api<{ ok: boolean; bucket?: string; error?: string | null }>("POST", "/api/settings/assistant/test-s3", { changes }),
 };
 
+export interface RecStartBody {
+  /** Empty / null = auto-generated name; a past session's label adds this take to it. */
+  label?: string | null;
+  sink?: string | null;
+  device_id?: number | null;
+}
+
+export interface CombinedStatus {
+  available: boolean;
+  active: boolean;
+  monitor?: string;
+  persisted?: boolean;
+  config_file?: string;
+  loopbacks?: { module: string; source: string }[];
+  ensure_on_start?: boolean;
+  steps?: string[];
+  error?: string | null;
+}
+
+export type CombinedAction = "create" | "recreate" | "remove" | "persist" | "unpersist";
+
+export interface RecStartOptions {
+  recording: boolean;
+  sessions: { label: string; started_at?: string | null; takes: number; named: boolean }[];
+  devices: { id: number; name: string; is_default: boolean }[];
+  sinks: { name: string; monitor: string; description: string; state: string }[];
+  combined: CombinedStatus;
+  defaults: { sink?: string | null; device_id?: number | null };
+}
+
 export const recorderApi = {
   act: (action: "start" | "stop" | "flush" | "screenshot") => api("POST", `/api/recorder/${action}`, {}),
+  start: (body: RecStartBody = {}) => api("POST", "/api/recorder/start", { label: null, ...body }),
+  options: () => api<RecStartOptions>("GET", "/api/recorder/options"),
+  combined: (action: CombinedAction) => api<CombinedStatus>("POST", `/api/recorder/combined/${action}`, {}),
   note: (text: string) => api("POST", "/api/recorder/note", { text }),
 };

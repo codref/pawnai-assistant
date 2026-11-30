@@ -49,8 +49,8 @@ def build_session(
         chunk_size=int(config.get("chunk_size", RECORDING_CHUNK_SIZE)),
         file_format=str(config.get("file_extension", FILE_EXTENSION)),
         gain=1.0,
-        device_id=None,
-        sink=None,
+        device_id=capture_device_id(config),
+        sink=capture_sink(config),
         conversation_id=None,
         upload_enabled=True,
         verbose=verbose,
@@ -64,6 +64,27 @@ def build_session(
         screenshot_every=screenshot_every,
         app_config=config,
     )
+
+
+def capture_config(config: AppConfig) -> dict:
+    """``capture:`` from the YAML (``sink``, ``device_id``, ``combined: {...}``)."""
+    capture = config.get("capture")
+    return capture if isinstance(capture, dict) else {}
+
+
+def capture_sink(config: AppConfig) -> Optional[str]:
+    return str(capture_config(config).get("sink") or "") or None
+
+
+def capture_device_id(config: AppConfig) -> Optional[int]:
+    value = capture_config(config).get("device_id")
+    if value is None or isinstance(value, bool) or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        logger.warning(f"capture.device_id {value!r} is not an integer — using the default mic")
+        return None
 
 
 def _screenshot_output(desktop: dict) -> Optional[str]:

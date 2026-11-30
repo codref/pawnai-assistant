@@ -4,6 +4,8 @@ This module provides audio processing functions including level calculation,
 gain adjustment, and driver detection.
 """
 
+import threading
+from collections import deque
 from typing import Optional
 
 import numpy as np
@@ -40,6 +42,46 @@ def calculate_db_level(audio_data: bytes, sample_width: int = 2) -> float:
     except Exception as e:
         logger.debug(f"Error calculating dB level: {e}")
         return 0
+
+
+WAVE_BINS_PER_SEC = 20  # waveform envelope resolution sent to the HUD
+
+
+def peak_bins(samples: np.ndarray, rate: int, bins_per_sec: int = WAVE_BINS_PER_SEC) -> list:
+    """Per-bin absolute peak of int16 *samples*, as linear 0..1 (a waveform envelope)."""
+    n = int(samples.size)
+    if n == 0 or rate <= 0:
+        return []
+    bins = max(1, round(n * bins_per_sec / rate))
+    edges = np.linspace(0, n, bins + 1).astype(int)
+    mags = np.abs(samples.astype(np.int32))
+    return [round(float(mags[a:b].max()) / 32768.0, 3) if b > a else 0.0 for a, b in zip(edges[:-1], edges[1:])]
+
+
+class LevelTrace:
+    """Recent waveform envelope from the capture thread, read by any number of consumers.
+
+    Each consumer keeps the sequence number :meth:`since` returned and passes it back;
+    a cursor from an older trace (new take, new backend) gets the whole buffer.
+    """
+
+    def __init__(self, maxlen: int = 10 * WAVE_BINS_PER_SEC) -> None:
+        self._buf: deque = deque(maxlen=maxlen)
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def push(self, peaks: list) -> None:
+        with self._lock:
+            self._buf.extend(peaks)
+            self._seq += len(peaks)
+
+    def since(self, seq: int) -> tuple:
+        """``(new_seq, peaks pushed after seq)``."""
+        with self._lock:
+            new = self._seq - seq
+            if new < 0 or new > len(self._buf):
+                new = len(self._buf)
+            return self._seq, list(self._buf)[len(self._buf) - new:] if new else []
 
 
 def draw_db_bar(db_level: float, width: int = 50) -> str:

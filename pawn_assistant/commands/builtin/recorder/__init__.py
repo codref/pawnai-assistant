@@ -33,6 +33,21 @@ _NOTE_RE = re.compile(
     r"^(?:aggiungi (?:una )?nota|prendi nota|annota|segna|nota|add (?:a )?note|take (?:a )?note|note)"
     r"(?: che| di| che dice)?[ :]+(?P<text>.+)$"
 )
+# "registra la riunione come standup", "start recording as weekly sync"
+_START_AS_RE = re.compile(
+    r"^(?:inizia a registrare|avvia la registrazione|inizia la registrazione|registra(?: la riunione| la sessione)?"
+    r"|start recording|record(?: the meeting| the session)?)"
+    r"(?: come| con nome| chiamata| nella sessione| as| named| called| into(?: session)?)[ :]+(?P<name>.+)$"
+)
+_COMBINED_RE = re.compile(
+    r"^(?P<verb>crea|ricrea|rimuovi|elimina|scarica|create|recreate|remove|unload)"
+    r" (?:il |the )?(?:sink combinato|combined sink|sink combined)$"
+)
+_COMBINED_VERBS = {
+    "crea": "create", "create": "create",
+    "ricrea": "recreate", "recreate": "recreate",
+    "rimuovi": "remove", "elimina": "remove", "scarica": "remove", "remove": "remove", "unload": "remove",
+}
 
 
 def _clock(seconds: float, lang: str) -> str:
@@ -173,6 +188,12 @@ class RecorderCommand(Command):
         m = _NOTE_RE.match(norm)
         if m and m.group("text").strip():
             return FastMatch("recording.note", {"text": m.group("text").strip()}, 1.0)
+        m = _START_AS_RE.match(norm)
+        if m and m.group("name").strip():
+            return FastMatch("recording.start", {"name": m.group("name").strip()}, 1.0)
+        m = _COMBINED_RE.match(norm)
+        if m:
+            return FastMatch("recording.combined", {"action": _COMBINED_VERBS[m.group("verb")]}, 1.0)
         return None
 
     def _fail(self, exc: RecorderError, ctx: CommandContext) -> str:
@@ -186,7 +207,8 @@ class RecorderCommand(Command):
 
     @intent(
         "recording.start",
-        "the user wants to start recording the meeting",
+        "the user wants to start recording the meeting (session name if said)",
+        slots={"name": SLOT_STR},
         examples=(
             "inizia a registrare",
             "inizia la registrazione",
@@ -194,16 +216,50 @@ class RecorderCommand(Command):
             "registra la riunione",
             "start recording",
         ),
+        fewshot=(
+            ("registra la riunione come standup", {"name": "standup"}),
+            ("start recording as weekly sync", {"name": "weekly sync"}),
+        ),
     )
     def start(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        name = str(slots.get("name") or "").strip() or None
         try:
-            self.client.start()
+            snap = self.client.start(name)
         except RecorderError as exc:
             if exc.status == 409:
                 return ctx.t("Sto già registrando.", "I'm already recording.")
             return self._fail(exc, ctx)
         self.mark_active()
+        if name:
+            label = str(snap.get("session_label") or name)
+            return ctx.t(f"Registrazione avviata in {label}.", f"Recording started in {label}.")
         return ctx.t("Registrazione avviata.", "Recording started.")
+
+    @intent(
+        "recording.combined",
+        "the user wants to create, recreate or remove the combined mic+speaker sink",
+        slots={"action": SLOT_STR},
+        examples=("crea il sink combinato", "rimuovi il sink combinato", "create the combined sink"),
+        fewshot=(
+            ("ricrea il sink combinato", {"action": "recreate"}),
+            ("togli il sink combinato", {"action": "remove"}),
+        ),
+        phrase=False,
+    )
+    def combined(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        action = str(slots.get("action") or "create").strip().lower()
+        action = _COMBINED_VERBS.get(action, action)
+        if action not in ("create", "recreate", "remove"):
+            action = "create"
+        try:
+            self.client.combined(action)
+        except RecorderError as exc:
+            if exc.status == 409:
+                return ctx.t("Prima ferma la registrazione.", "Stop the recording first.")
+            return self._fail(exc, ctx)
+        if action == "remove":
+            return ctx.t("Sink combinato rimosso.", "Combined sink removed.")
+        return ctx.t("Sink combinato pronto.", "Combined sink ready.")
 
     @intent(
         "recording.stop",

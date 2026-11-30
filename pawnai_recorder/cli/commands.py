@@ -760,7 +760,7 @@ def serve(
 
     from pawnai_recorder.core.jobs import resolve_diarize_mode
     from pawnai_recorder.server.http import parse_bind, serve as serve_http
-    from pawnai_recorder.server.runtime import build_session
+    from pawnai_recorder.server.runtime import build_session, capture_config
 
     logger.remove()
     if verbose:
@@ -820,7 +820,8 @@ def serve(
     restart = False
     try:
         restart = serve_http(
-            session, log_path, host, port, token=token, stop=stop, settings=settings
+            session, log_path, host, port, token=token, stop=stop, settings=settings,
+            capture=capture_config(loaded),
         )
     finally:
         if tray_icon is not None:

@@ -26,6 +26,15 @@ SCHEMA = Schema(
             F("timestamp_format", "str", "{ts}", "File name: {ts} (datetime_format) and {device_id}.", apply=NS, advanced=True),
             F("datetime_format", "str", "%y%m%d%H%M%S", "strftime pattern for {ts}.", apply=NS, advanced=True),
         )),
+        Section("capture", "Source", group="Capture", help="What a take records when the start popover (or a voice command) does not choose.", fields=(
+            F("sink", "str", "", "PulseAudio source to record, e.g. combined_io.monitor or <sink>.monitor. Empty = the microphone below.", apply=NS),
+            F("device_id", "int", None, "PortAudio input device index. Unset = the system default mic.", apply=NS, nullable=True, null_label="default", min=0, max=999),
+        )),
+        Section("capture.combined", "Combined mic + speaker sink", group="Capture", help="combined_io: a virtual sink mixing the mic and the speaker output. Record combined_io.monitor to capture both sides of a call.", fields=(
+            F("ensure_on_start", "bool", False, "Create combined_io (if missing) before a take that records it.", apply=NS),
+            F("mic", "str", "", "Mic source fed into combined_io. Empty = the first non-monitor source.", apply=NS),
+            F("speaker", "str", "", "Speaker sink whose monitor is fed into combined_io. Empty = the first real sink.", apply=NS),
+        )),
         Section("s3", "S3 storage", group="Upload", help="S3-compatible bucket the chunks and screenshots go to.", fields=(
             F("endpoint_url", "str", "", "Endpoint, e.g. https://s3.example.com", apply=NS),
             F("bucket", "str", "", "Bucket name.", apply=NS),
