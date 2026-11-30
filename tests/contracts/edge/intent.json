@@ -1,0 +1,36 @@
+{
+  "request": {
+    "system": "Classify the command. Reply with JSON only.",
+    "text": "accendi la luce in cucina",
+    "schema": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "intent": {"const": "lights_on"},
+            "room": {"type": "string", "maxLength": 40}
+          },
+          "required": ["intent"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"intent": {"const": "unknown"}},
+          "required": ["intent"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "model": "ollama@gemma3:1b"
+  },
+  "model_output": "{\"intent\": \"lights_on\", \"room\": \"cucina\"}",
+  "response": {
+    "content": {"intent": "lights_on", "room": "cucina"},
+    "model": "ollama@gemma3:1b",
+    "ms": 182.4
+  },
+  "unknown_model": {
+    "status": 422,
+    "detail": {"message": "unknown model 'ollama@nope'", "models": ["ollama@gemma3:1b", "ollama@gemma3:4b"]}
+  }
+}

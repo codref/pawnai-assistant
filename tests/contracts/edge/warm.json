@@ -1,0 +1,4 @@
+{
+  "request": {"parts": ["llm", "tts", "asr", "bogus"]},
+  "response": {"ok": true, "parts": ["llm", "tts", "asr"]}
+}

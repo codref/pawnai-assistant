@@ -1,0 +1,3 @@
+event: error
+data: {"message": "model ollama@gemma3:4b is not loaded"}
+

@@ -1,0 +1,8 @@
+{
+  "note": "What a client must make of each edge transcript. ms values are informative only.",
+  "phrase": [
+    {"file": "phrase.sse", "text": "Fatto, luce accesa.", "pieces": ["Fatto", ", luce", " accesa."]},
+    {"file": "phrase_error.sse", "error": "is not loaded"}
+  ],
+  "intent": {"file": "intent.json", "intent": "lights_on", "slots": {"room": "cucina"}}
+}
