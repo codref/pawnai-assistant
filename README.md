@@ -205,6 +205,10 @@ mic → openWakeWord → beep → Silero VAD → faster-whisper int8
           pawnai_recorder (same process) ── loopback API 127.0.0.1:8765 ← Obsidian plugin
 ```
 
+### Remote-first models (desktop)
+
+On the desktop, intent parsing, reply phrasing, TTS and command ASR run **remote-first** on pawn-server's stateless edge endpoints (`/v1/pawn/edge/*`, Kokoro `/v1/audio/speech`). The local Qwen / Piper / faster-whisper load only as a fallback ([`pawn_assistant/backends/`](pawn_assistant/backends/)). The design mirrors the Android app: an ordered chain per model (`backends.llm|tts|asr`), with a circuit breaker that skips a failed server for 60 s (unreachable) or 20 s (error) and then tries it again. Pick a pawn-server model per role with `backends.models.intent` / `.phrase` (`pawn-assistant backends models`), probe with `pawn-assistant backends check`, and force one end with `pawn-assistant ask --backend remote|local`. A standalone device sets `[local]`.
+
 WebSocket: `ws://127.0.0.1:8787/ws`, protocol 2: the client sends `{"type":"subscribe","protocol":2,"meter":"slow"|"fast"}`; the schema is [`contracts/hud-protocol.schema.json`](contracts/hud-protocol.schema.json) (`make ui-types` regenerates it and the UI's TypeScript types). Only loopback origins (plus `server.allowed_origins`) may connect or change state.
 
 ### Recorder

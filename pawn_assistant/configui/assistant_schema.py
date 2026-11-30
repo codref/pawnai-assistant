@@ -138,6 +138,29 @@ SCHEMA = Schema(
             F("first_sentence_timeout_s", "float", 2.5, "Wait for the first sentence before falling back.", min=0.5, max=20, step=0.5, unit="s"),
             F("intents", "list", "all", "Intents to reword: all, or a list (radio.* is never reworded).", options=("all",)),
         )),
+        Section("backends", "Remote models", group="Understanding", help=(
+            "Remote-first models on pawn-server, local as the fallback (like the Android app). "
+            "While the server answers, Qwen / Piper / Whisper never load here. "
+            "A failing server is skipped for a minute, then tried again. [local] = standalone device."
+        ), fields=(
+            F("llm", "list", ["remote", "local"], "Intent + phrasing order.", options=("remote", "local")),
+            F("tts", "list", ["remote", "local"], "Voice order: Kokoro on pawn-server, Piper here.", options=("remote", "local")),
+            F("asr", "list", ["remote", "local"], "Command transcription order (Zipformer streaming stays local).", options=("remote", "local")),
+            F("models.intent", "str", "", "pawn-server model for intents — pick something small and fast (e.g. a light Gemma). Empty = server default.", widget="model-catalog"),
+            F("models.phrase", "str", "", "pawn-server model for reply phrasing. Empty = same as intents.", widget="model-catalog"),
+            F("models.asr", "enum", "", "Whisper size on the server's edge engine. Empty = server default.", options=("", "tiny", "base", "small", "medium"), advanced=True),
+            F("remote_voice", "str", "", "Kokoro voice id. Empty = server default.", advanced=True),
+            F("server_url", "str", "", "Empty = the pawn plugin's server URL.", advanced=True),
+            F("token", "secret", "", "Empty = the pawn plugin's token.", advanced=True),
+            F("local_standby", "bool", True, "Load the local LLM in the background as soon as the server fails.", advanced=True),
+            F("down_unreachable_s", "float", 60, "Skip an unreachable server for this long.", min=5, max=3600, step=5, unit="s", advanced=True),
+            F("down_error_s", "float", 20, "Skip the server for this long after an error.", min=5, max=3600, step=5, unit="s", advanced=True),
+            F("timeouts.connect_s", "float", 1.5, "Connect timeout for edge calls.", min=0.2, max=30, step=0.1, unit="s", advanced=True),
+            F("timeouts.intent_s", "float", 4, "Intent parse budget before the local fallback.", min=0.5, max=60, step=0.5, unit="s", advanced=True),
+            F("timeouts.phrase_first_token_s", "float", 2.5, "Wait for the first phrasing token.", min=0.5, max=60, step=0.5, unit="s", advanced=True),
+            F("timeouts.asr_s", "float", 6, "Remote transcription budget.", min=0.5, max=60, step=0.5, unit="s", advanced=True),
+            F("timeouts.tts_s", "float", 5, "Remote speech budget per sentence.", min=0.5, max=60, step=0.5, unit="s", advanced=True),
+        )),
         # ------------------------------------------------------------------ speaking
         Section("tts", "Voice", group="Speaking", fields=(
             F("enabled", "bool", True, "Speak replies (Piper, local)."),

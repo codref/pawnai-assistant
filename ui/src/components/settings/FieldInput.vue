@@ -5,6 +5,7 @@ import { computed, ref } from "vue";
 import type { FieldSpec } from "@/api/settings";
 import { useCommands } from "@/stores/commands";
 import AudioDeviceField from "./AudioDeviceField.vue";
+import ModelCatalogField from "./ModelCatalogField.vue";
 import VoiceField from "./VoiceField.vue";
 import WakeThresholdField from "./WakeThresholdField.vue";
 
@@ -64,6 +65,7 @@ function saveSecret() {
     <WakeThresholdField v-if="f.widget === 'wake-threshold'" :field="f" :value="Number(value)" @update="emit('update', $event)" />
     <AudioDeviceField v-else-if="f.widget === 'audio-device'" :value="value as number | string | null" @update="emit('update', $event)" />
     <VoiceField v-else-if="f.widget === 'voice'" :value="String(value ?? '')" @update="emit('update', $event)" />
+    <ModelCatalogField v-else-if="f.widget === 'model-catalog'" :value="String(value ?? '')" @update="emit('update', $event)" />
 
     <!-- nullable: an "auto/default/off" switch in front of the input -->
     <template v-else>

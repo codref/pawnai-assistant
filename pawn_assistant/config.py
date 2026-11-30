@@ -127,6 +127,9 @@ class Settings:
 
     # Point 5 — echo cancellation: raw ``aec:`` YAML section (see audio/aec.py).
     aec: dict = field(default_factory=dict)
+    # Remote-first / local-fallback order per model: raw ``backends:`` section
+    # (see ``pawn_assistant.backends.config.BackendSettings``).
+    backends: dict = field(default_factory=dict)
     # Barge-in: the wake word interrupts PAWN while it speaks.
     barge_in_enabled: bool = True
     # Wake score needed while PAWN talks. None = wake.threshold + 0.1.
@@ -283,6 +286,8 @@ def _flatten_yaml(data: Mapping[str, Any]) -> dict[str, Any]:
         out["commands"] = dict(data["commands"])
     if isinstance(data.get("aec"), Mapping):
         out["aec"] = dict(data["aec"])
+    if isinstance(data.get("backends"), Mapping):
+        out["backends"] = dict(data["backends"])
 
     # Flat keys also accepted for convenience.
     valid = {f.name for f in fields(Settings)} - {"extra", "config_path"}

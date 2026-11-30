@@ -819,6 +819,54 @@
           "default": false,
           "title": "Wake Paused",
           "type": "boolean"
+        },
+        "llm_backend": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Backend"
+        },
+        "tts_backend": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tts Backend"
+        },
+        "asr_backend": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asr Backend"
+        },
+        "remote_down": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remote Down"
         }
       },
       "required": [
@@ -832,7 +880,11 @@
         "device_name",
         "sample_rate",
         "stream_rate",
-        "wake_paused"
+        "wake_paused",
+        "llm_backend",
+        "tts_backend",
+        "asr_backend",
+        "remote_down"
       ],
       "title": "StatusMessage",
       "type": "object"

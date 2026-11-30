@@ -1,0 +1,153 @@
+"""Remote-first / local-fallback model backends (desktop memory saver).
+
+Factories return the plain local engine when the configured order is
+``[local]`` (standalone device), so device mode has zero overhead.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Iterable
+from typing import Any
+
+from pawn_assistant.backends.breaker import CircuitBreaker
+from pawn_assistant.backends.chain import RemoteGate
+from pawn_assistant.backends.config import LOCAL, REMOTE, BackendSettings
+from pawn_assistant.backends.edge_client import EdgeClient, EdgeError
+
+logger = logging.getLogger(__name__)
+
+
+class RemoteHub:
+    """One edge client + breaker shared by every remote-first model."""
+
+    def __init__(self, cfg: BackendSettings, client: EdgeClient | None = None) -> None:
+        self.cfg = cfg
+        self.client = client or EdgeClient(cfg.server_url, cfg.token, cfg.timeouts)
+        self.breaker = CircuitBreaker()
+        self.gate = RemoteGate(
+            self.client,
+            self.breaker,
+            down_unreachable_s=cfg.down_unreachable_s,
+            down_error_s=cfg.down_error_s,
+        )
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> RemoteHub:
+        return cls(BackendSettings.from_settings(settings))
+
+    def warm_async(self, parts: Iterable[str]) -> None:
+        """Fire-and-forget ``/edge/warm`` so the server's cold starts overlap the user talking."""
+        parts = sorted(set(parts))
+        if not parts or self.gate.unavailable() is not None:
+            return
+
+        def _run() -> None:
+            try:
+                self.client.warm(parts)
+            except EdgeError as exc:
+                self.gate.failed(exc)
+
+        threading.Thread(target=_run, name="pawn-edge-warm", daemon=True).start()
+
+
+def make_llm(settings: Any, intents: Iterable[Any], hub: RemoteHub | None = None) -> Any:
+    from pawn_assistant.commands.llm import IntentLLM
+
+    hub = hub or RemoteHub.from_settings(settings)
+    intents = tuple(intents)
+    order = hub.cfg.llm
+
+    def _local() -> IntentLLM:
+        return IntentLLM(
+            model=settings.intent_model,
+            n_threads=settings.intent_threads,
+            idle_unload_s=settings.intent_idle_unload_s,
+            intents=intents,
+        )
+
+    if order == (LOCAL,):
+        return _local()
+    from pawn_assistant.backends.llm import FallbackLLM, LocalLLM, RemoteIntentLLM
+
+    backends: list[Any] = []
+    for name in order:
+        if name == REMOTE:
+            backends.append(
+                RemoteIntentLLM(
+                    hub.gate,
+                    intents=intents,
+                    intent_model=hub.cfg.intent_model,
+                    phrase_model=hub.cfg.phrase_model,
+                )
+            )
+        else:
+            backends.append(LocalLLM(_local()))
+    return FallbackLLM(backends, local_standby=hub.cfg.local_standby)
+
+
+def make_tts(settings: Any, hub: RemoteHub | None = None, **overrides: Any) -> Any:
+    from pawn_assistant.audio.tts import PiperTTS
+
+    hub = hub or RemoteHub.from_settings(settings)
+
+    def _local() -> PiperTTS:
+        kw = {
+            "voice": settings.tts_voice,
+            "length_scale": settings.tts_length_scale,
+            "volume": settings.tts_volume,
+            "idle_unload_s": settings.tts_idle_unload_s,
+            "speaker_id": settings.tts_speaker_id,
+        }
+        kw.update(overrides)
+        return PiperTTS(**kw)
+
+    if hub.cfg.tts == (LOCAL,):
+        return _local()
+    from pawn_assistant.backends.audio import FallbackTTS, RemoteTTS, _Local
+
+    speed = 1.0 / float(settings.tts_length_scale or 1.0)
+    backends = [
+        RemoteTTS(hub.gate, voice=hub.cfg.remote_voice, speed=speed, language=settings.reply_language)
+        if name == REMOTE
+        else _Local(_local())
+        for name in hub.cfg.tts
+    ]
+    return FallbackTTS(backends)
+
+
+def make_asr(settings: Any, hub: RemoteHub | None = None) -> Any:
+    from pawn_assistant.pipeline.asr import WhisperASR
+
+    hub = hub or RemoteHub.from_settings(settings)
+
+    def _local() -> WhisperASR:
+        return WhisperASR(
+            model_size=settings.whisper_model,
+            compute_type=settings.whisper_compute_type,
+            idle_unload_s=settings.whisper_idle_unload_s,
+            language=settings.asr_language,
+            initial_prompt=settings.asr_initial_prompt,
+            vad_filter=settings.asr_vad_filter,
+        )
+
+    if hub.cfg.asr == (LOCAL,):
+        return _local()
+    from pawn_assistant.backends.audio import FallbackASR, RemoteASR, _Local
+
+    backends = [
+        RemoteASR(
+            hub.gate,
+            model=hub.cfg.asr_model,
+            language=settings.asr_language,
+            initial_prompt=settings.asr_initial_prompt,
+        )
+        if name == REMOTE
+        else _Local(_local())
+        for name in hub.cfg.asr
+    ]
+    return FallbackASR(backends)
+
+
+__all__ = ["BackendSettings", "EdgeClient", "EdgeError", "RemoteHub", "make_asr", "make_llm", "make_tts"]

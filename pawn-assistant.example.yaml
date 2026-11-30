@@ -96,6 +96,33 @@ asr:
     # hotwords_file: ./hotwords.txt   # one command phrase per line (beam search)
     idle_unload_s: 300
 
+backends:
+  # Remote-first models on pawn-server, local as the fallback (desktop memory
+  # saver, like the Android app). While the server answers, Qwen / Piper /
+  # faster-whisper never load in this process. An unreachable server is
+  # skipped for down_unreachable_s, an erroring one for down_error_s, then
+  # tried again. [local] = standalone device (no network, today's behaviour).
+  # Needs pawn-server's /v1/pawn/edge/* endpoints (pawnai docs/EDGE_PROTOCOL.md).
+  llm: [remote, local]      # intents + reply phrasing
+  tts: [remote, local]      # Kokoro on pawn-server → Piper
+  asr: [remote, local]      # command transcription (zipformer streaming stays local)
+  models:                   # `pawn-assistant backends models` lists the ids
+    intent: ""              # e.g. ollama@gemma3:1b — small and fast; "" = server default
+    phrase: ""              # "" = same as intent
+    asr: ""                 # whisper size on the server: tiny|base|small|medium
+  remote_voice: ""          # Kokoro voice id; "" = server default
+  # server_url:             # unset = commands.pawn.server_url
+  # token:                  # unset = commands.pawn.token
+  local_standby: true       # start loading the local LLM as soon as the server fails
+  down_unreachable_s: 60
+  down_error_s: 20
+  timeouts:                 # seconds per remote call before falling back
+    connect_s: 1.5
+    intent_s: 4
+    phrase_first_token_s: 2.5
+    asr_s: 6
+    tts_s: 5
+
 intent:
   # Fast-path phrase match first; the local LLM only runs on a miss.
   enabled: true

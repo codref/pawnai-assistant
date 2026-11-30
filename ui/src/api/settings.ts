@@ -93,6 +93,11 @@ export const settingsApi = {
       "GET",
       "/api/voices",
     ),
+  backendModels: () =>
+    api<{ online: boolean; error?: string; default?: string | null; picked: Record<string, string>; models: { id: string; provider: string }[] }>(
+      "GET",
+      "/api/backends/models",
+    ),
   testVoice: (body: Record<string, unknown>) => api<{ synth_ms: number; duration_ms: number }>("POST", "/api/voices/test", body),
   testS3: (changes: Record<string, unknown>) => api<{ ok: boolean; bucket?: string; error?: string | null }>("POST", "/api/settings/assistant/test-s3", { changes }),
 };
