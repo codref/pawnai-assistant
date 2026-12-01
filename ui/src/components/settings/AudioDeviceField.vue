@@ -9,7 +9,7 @@ import { useTelemetry } from "@/stores/telemetry";
 defineProps<{ value: number | string | null }>();
 const emit = defineEmits<{ update: [value: number | string | null] }>();
 const tel = useTelemetry();
-const devices = ref<{ label: string; value: number | null; skip?: boolean }[]>([]);
+const devices = ref<{ label: string; value: string | null; skip?: boolean }[]>([]);
 const active = ref<string | null>(null);
 const error = ref("");
 
@@ -20,9 +20,10 @@ async function load() {
     active.value = res.active;
     devices.value = [
       { label: "auto (pulse → sysdefault → hw)", value: null },
+      // Saved by name: indices shift whenever a device is plugged in or out.
       ...res.devices.map((d) => ({
         label: `${d.index} · ${d.name} · ${d.hostapi}${d.skip ? " (skipped by auto)" : ""}`,
-        value: d.index,
+        value: d.name,
         skip: d.skip,
       })),
     ];

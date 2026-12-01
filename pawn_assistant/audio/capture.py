@@ -101,7 +101,7 @@ def _candidate_indices(preferred: Optional[int | str] = None) -> list[int]:
     ordered: list[int] = []
     seen: set[int] = set()
 
-    def add(idx: Optional[int]) -> None:
+    def add(idx: Optional[int], explicit: bool = False) -> None:
         if idx is None or idx < 0 or idx in seen:
             return
         try:
@@ -110,16 +110,17 @@ def _candidate_indices(preferred: Optional[int | str] = None) -> list[int]:
             return
         if int(info["max_input_channels"]) < 1:
             return
-        if _is_skippable(str(info["name"])):
+        # The skip list only steers auto-pick; a requested monitor (e.g. combined_io.monitor) is honoured.
+        if not explicit and _is_skippable(str(info["name"])):
             return
         seen.add(idx)
         ordered.append(idx)
 
     if preferred is not None:
         if isinstance(preferred, int):
-            add(preferred)
+            add(preferred, explicit=True)
         else:
-            add(_index_for_name(str(preferred)))
+            add(_index_for_name(str(preferred)), explicit=True)
 
     for name in _PREFERRED_NAMES:
         add(_index_for_name(name))
@@ -397,6 +398,12 @@ class AudioCapture:
             errors: list[str] = []
             require_signal = self._requested_device is None
             silent_ok: list[tuple[int, str, int]] = []
+            requested = self._requested_device
+            if requested is not None and candidates[0] != (
+                requested if isinstance(requested, int) else _index_for_name(str(requested))
+            ):
+                logger.warning("requested input device %r is not available — auto-picking", requested)
+                requested = None
 
             for idx in candidates:
                 name = "?"
@@ -443,6 +450,14 @@ class AudioCapture:
                             self._stream.close()
                             self._stream = None
                             continue
+                        if requested is not None and idx != candidates[0]:
+                            logger.warning(
+                                "requested input device %r could not be opened (%s) — using %s (%s)",
+                                requested,
+                                "; ".join(errors[:2]),
+                                idx,
+                                name,
+                            )
                         logger.info(
                             "opened input device %s (%s) @ %s Hz → %s Hz "
                             "(callback=copy-only, resample on read)",

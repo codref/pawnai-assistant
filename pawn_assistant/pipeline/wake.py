@@ -11,6 +11,31 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+def _purge_corrupt_models(models_dir: Optional[Path] = None) -> None:
+    """Delete model files that are really HTML error pages from a failed download.
+
+    openWakeWord's download_models() skips files that already exist, so a
+    CDN error saved as e.g. melspectrogram.onnx would otherwise stick forever.
+    """
+    if models_dir is None:
+        import openwakeword
+
+        models_dir = Path(openwakeword.__file__).parent / "resources" / "models"
+    if not models_dir.is_dir():
+        return
+    for f in models_dir.iterdir():
+        if f.suffix not in (".onnx", ".tflite") or not f.is_file():
+            continue
+        try:
+            with f.open("rb") as fh:
+                head = fh.read(64).lstrip()
+        except OSError:
+            continue
+        if head.startswith(b"<"):
+            logger.warning("removing corrupt openWakeWord model %s", f.name)
+            f.unlink(missing_ok=True)
+
+
 class WakeDetector:
     """Score mono float32 frames against an openWakeWord model."""
 
@@ -25,6 +50,7 @@ class WakeDetector:
         try:
             from openwakeword import utils as oww_utils
 
+            _purge_corrupt_models()
             oww_utils.download_models()
         except Exception as exc:  # noqa: BLE001
             logger.warning("openWakeWord download_models: %s", exc)

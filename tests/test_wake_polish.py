@@ -135,3 +135,17 @@ def test_choose_threshold_sits_above_negative_tail():
 
 def test_choose_threshold_never_above_median_positive():
     assert choose_threshold([0.6, 0.62, 0.65], [0.99]) == 0.61
+
+
+def test_purge_corrupt_models_removes_html_error_pages(tmp_path):
+    from pawn_assistant.pipeline.wake import _purge_corrupt_models
+
+    bad = tmp_path / "melspectrogram.onnx"
+    bad.write_bytes(b'\n<?xml version="1.0"?>\n<html><title>618 jwt:expired</title></html>')
+    good = tmp_path / "embedding_model.onnx"
+    good.write_bytes(b"\x08\x07\x12\x07pytorch")
+
+    _purge_corrupt_models(tmp_path)
+
+    assert not bad.exists()
+    assert good.exists()

@@ -40,7 +40,7 @@ HUD_URL     := http://127.0.0.1:$(or $(PORT),8787)/
 .DEFAULT_GOAL := help
 .PHONY: help install config models devices probe monitor run run-debug open \
         test lint schema check build clean ui ui-dev ui-test ui-types \
-        desktop desktop-test desktop-dist install-services uninstall-services \
+        desktop desktop-sandbox desktop-test desktop-dist install-services uninstall-services \
         setup up build-all check-all recorder-import
 
 help:
@@ -146,7 +146,17 @@ desktop/node_modules: desktop/package.json
 	$(NPM) --prefix desktop install --no-audit --no-fund
 	@touch desktop/node_modules
 
-desktop: desktop/node_modules
+# Chromium falls back to the SUID sandbox when unprivileged user namespaces
+# are restricted (e.g. Ubuntu 24.04 AppArmor); the helper must be root:4755.
+CHROME_SANDBOX := desktop/node_modules/electron/dist/chrome-sandbox
+
+desktop-sandbox: desktop/node_modules
+	@if [ -e $(CHROME_SANDBOX) ] && [ "$$(stat -c '%u %a' $(CHROME_SANDBOX))" != "0 4755" ]; then \
+		echo "Fixing Electron chrome-sandbox permissions (needs sudo)"; \
+		sudo chown root:root $(CHROME_SANDBOX) && sudo chmod 4755 $(CHROME_SANDBOX); \
+	fi
+
+desktop: desktop-sandbox
 	cd desktop && ./node_modules/.bin/electron . --hud-url=$(HUD_URL)
 
 desktop-test:
