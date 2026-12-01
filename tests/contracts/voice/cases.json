@@ -3,11 +3,15 @@
   "cases": [
     {
       "file": "turn.sse",
-      "progress": ["Ran planner_day"],
+      "progress": [
+        "Ran planner_day"
+      ],
       "answer": {
         "text": "Domani alle nove hai la riunione con Sean.",
         "access": "chat",
-        "controls": ["end"],
+        "controls": [
+          "end"
+        ],
         "display": "- 09:00 Sean\n- 14:00 Dentista",
         "run_id": "run-1"
       }
@@ -24,6 +28,32 @@
       }
     },
     {
+      "file": "drop.sse",
+      "message": "nota: chiama Anna per il preventivo",
+      "progress": [],
+      "answer": {
+        "text": "Annotato.",
+        "access": "chat",
+        "controls": [],
+        "display": null,
+        "run_id": null
+      }
+    },
+    {
+      "file": "fallback.sse",
+      "progress": [
+        "Retrying with fallback@small…"
+      ],
+      "answer": {
+        "text": "Eccomi, ora ti sento.",
+        "access": "chat",
+        "controls": [],
+        "display": null,
+        "run_id": "run-2"
+      },
+      "model": "fallback@small"
+    },
+    {
       "file": "error.sse",
       "progress": [],
       "error": "model down"
@@ -32,8 +62,25 @@
   "device_stream": {
     "file": "device_stream.sse",
     "commands": [
-      {"id": "c1", "tool": "speak", "args": {"text": "La pasta è pronta."}},
-      {"id": "c2", "tool": "timer_set", "args": {"seconds": "600", "label": "pasta"}}
+      {
+        "id": "c1",
+        "tool": "speak",
+        "args": {
+          "text": "La pasta è pronta."
+        }
+      },
+      {
+        "id": "c2",
+        "tool": "timer_set",
+        "args": {
+          "seconds": "600",
+          "label": "pasta"
+        }
+      }
     ]
+  },
+  "session": {
+    "file": "session.json",
+    "_comment": "POST /v1/pawn/voice/session response. Clients keep `conversation` until idle rollover or `new: true`."
   }
 }

@@ -95,6 +95,17 @@ _READ_RE = re.compile(
     r"|all|it\s+all|the\s+rest|the\s+screen|the\s+details|out|it\s+out))?"
     r"(?:\s+(?:per\s+favore|please))?$"
 )
+# Quick drop: "nota: …", "drop, …" (pawnai docs/plans/QUICK_DROP.md). The
+# colon or comma is required, so "note che cosa hai detto" is not a drop;
+# matched on the raw text because normalisation strips punctuation.
+_DROP_PREFIXES = r"nota|note|drop|appunta|annota|segna"
+_DROP_RE = re.compile(
+    r"^\s*(?:(?:ok|okay|ehi|hey|pawn|jarvis)\b[\s,.!]*)*"
+    rf"(?:{_DROP_PREFIXES})\s*[:,]\s*(?P<text>\S.*?)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+# Lenient form for an LLM-picked note.drop with no slot: strip a bare prefix.
+_DROP_LOOSE_RE = re.compile(rf"^\s*(?:{_DROP_PREFIXES})\b[\s:,.]*", re.IGNORECASE)
 _UNLOCK_RE = re.compile(r"\b(?:sblocca\w*|unlock\w*)\b")
 _PHONE_RE = re.compile(r"\b(?:telefon\w*|cellulare|smartphone|phone)\b")
 _RESUME_RE = re.compile(
@@ -126,6 +137,9 @@ class VoiceBackend(Protocol):
 
 
 ACCESS_POLL_S = 1.0
+DOWN_UNREACHABLE_S = 60.0
+DOWN_ERROR_S = 20.0
+
 
 class PawnCommand(Command):
     name = "pawn"
@@ -158,6 +172,9 @@ class PawnCommand(Command):
         self.access_request: Optional[str] = None  # pending phone approval id
         self.sleep: Callable[[float], None] = time.sleep
         self.spawn: Callable[[Callable[[], None]], None] = _spawn
+        # Circuit breaker for the reply chain: skip pawn-server briefly after a miss.
+        self.down_until = 0.0
+        self.down_reason = ""
 
     # ------------------------------------------------------------------ config
 
@@ -205,6 +222,20 @@ class PawnCommand(Command):
     def lockout_s(self) -> float:
         return float(self.config.get("lockout_s") or 60.0)
 
+    def unavailable(self) -> Optional[str]:
+        """Why pawn-server can't take a turn right now (no network), or None."""
+        if not self.client.configured:
+            return "no server configured"
+        left = self.down_until - self.clock()
+        if left > 0:
+            return f"{self.down_reason}; retrying in {int(left) + 1} s"
+        return None
+
+    def _trip(self, exc: PawnError) -> None:
+        unreachable = str(exc).startswith("unreachable")
+        self.down_reason = str(exc) or "error"
+        self.down_until = self.clock() + (DOWN_UNREACHABLE_S if unreachable else DOWN_ERROR_S)
+
     # ------------------------------------------------------------------ matching
 
     @property
@@ -234,6 +265,12 @@ class PawnCommand(Command):
         if not self.in_conversation and _START_RE.search(norm):
             return FastMatch("pawn.start", {}, 1.0)
         return None
+
+    def raw_match(self, text: str) -> Optional[FastMatch]:
+        m = _DROP_RE.match(text or "")
+        if m is None:
+            return None
+        return FastMatch("note.drop", {"text": m.group("text")}, 1.0)
 
     def is_active(self) -> bool:
         return self.in_conversation
@@ -290,6 +327,60 @@ class PawnCommand(Command):
         if self.in_conversation:
             self.mark_active()
         return speakable(display) or ctx.t("Non c'è altro da leggere.", "There's nothing more to read.")
+
+    @intent(
+        "note.drop",
+        "the user dictates a quick note to save as is, after 'nota:' / 'note:' / 'drop:'",
+        slots={"text": "the note text after the prefix, unchanged"},
+        phrase=False,
+    )
+    def drop(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        """Save a quick drop on pawn-server: no model turn, no conversation."""
+        text = str(slots.get("text") or "").strip()
+        if not text:  # LLM pick without the slot: take the utterance itself
+            text = _DROP_LOOSE_RE.sub("", ctx.utterance or "", count=1).strip()
+        if not text:
+            return ctx.t("Cosa devo annotare?", "What should I note?")
+        if not self.client.configured:
+            return ctx.t("Il server di pawn non è configurato.", "The pawn server is not configured.")
+        drop = getattr(self.client, "drop", None)
+        if drop is None:
+            return ctx.t("Non riesco a salvare la nota.", "I couldn't save the note.")
+        try:
+            out = drop(text, device_id=self.device_id, lang=ctx.lang)
+        except PawnError as exc:
+            logger.warning("pawn drop: %s", exc)
+            if exc.status == 401:
+                return ctx.t("Il server ha rifiutato la nota.", "The server refused the note.")
+            return ctx.t("Non riesco a salvare la nota.", "I couldn't save the note.")
+        speak = str((out or {}).get("speak") or "").strip()
+        return speak or ctx.t("Annotato.", "Noted.")
+
+    def ask(self, text: str, ctx: CommandContext) -> Optional[str]:
+        """Reply-chain entry: one turn on the rolling session; None if pawn can't answer.
+
+        A successful answer opens the conversation (floor + chat widget) so
+        follow-ups need no wake word.
+        """
+        if self.unavailable():
+            return None
+        conversation, _ = self._conversation_key(ctx)
+        with self._lock:
+            self.conversation = conversation
+            self.active = True
+            self.stale = False
+            self._relock()
+            self.turns = []
+        reply = self._turn(text, ctx, push=False)
+        if reply is None:
+            with self._lock:
+                if self.conversation == conversation:
+                    self.active = False
+                    self.stale = True
+            return None
+        if self.active and self.conversation == conversation:
+            self._open(ctx, conversation)  # same key → turns kept
+        return reply
 
     def _last_display(self) -> str:
         with self._lock:
@@ -514,15 +605,33 @@ class PawnCommand(Command):
     # ------------------------------------------------------------------ floor
 
     def converse(self, text: str, ctx: CommandContext) -> str:
+        if self.conversation is None or not self.active:
+            return ""
+        reply = self._turn(text, ctx)
+        if reply is None:
+            reply = ctx.t("Pawn non risponde.", "Pawn is not answering.")
+            self._push_chat(ctx, status=ctx.t("in ascolto", "listening"))
+        return reply
+
+    def try_converse(self, text: str, ctx: CommandContext) -> Optional[str]:
+        if self.conversation is None or not self.active:
+            return ""
+        return self._turn(text, ctx)
+
+    def _turn(self, text: str, ctx: CommandContext, *, push: bool = True) -> Optional[str]:
+        """One server turn on the open conversation; None when pawn can't answer."""
         conversation = self.conversation
         if conversation is None or not self.active:
-            return ""
+            return None
+        if self.unavailable():
+            return None
         self.mark_active()
         access = "full" if self._is_unlocked() else "chat"
         if access == "chat" and self.access == "full":  # deadline passed
             self._relock()
         self.turns.append({"who": "you", "text": text})
-        self._push_chat(ctx, status=ctx.t("penso…", "thinking…"))
+        if push:
+            self._push_chat(ctx, status=ctx.t("penso…", "thinking…"))
 
         cue = threading.Timer(self.thinking_cue_s, self.cue)
         cue.daemon = True
@@ -545,12 +654,16 @@ class PawnCommand(Command):
             reply = answer.text.strip() or ctx.t("Non ho una risposta.", "I have no answer.")
             controls = list(answer.controls)
             display = answer.display
+            self.down_until = 0.0
             with self._lock:
                 if self.conversation == conversation:
                     self.last_turn_at = self.clock()
         except PawnError as exc:
             logger.warning("pawn voice turn failed: %s", exc)
-            reply = ctx.t("Pawn non risponde.", "Pawn is not answering.")
+            self._trip(exc)
+            if self.turns and self.turns[-1] == {"who": "you", "text": text}:
+                self.turns.pop()
+            return None
         finally:
             cue.cancel()
         if not self.active or self.conversation != conversation:  # ended meanwhile
@@ -563,10 +676,12 @@ class PawnCommand(Command):
             turn["display"] = display  # shown under the spoken reply, never spoken
         self.turns.append(turn)
         if "end" in controls:
+            # Releases the floor; the rolling session stays open for next time.
             logger.info("pawn agent asked to end the conversation")
             self._end(ctx)
             return reply
-        self._push_chat(ctx, status=ctx.t("in ascolto", "listening"))
+        if push:
+            self._push_chat(ctx, status=ctx.t("in ascolto", "listening"))
         return reply
 
     def on_floor_timeout(self, ctx: CommandContext) -> None:

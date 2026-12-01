@@ -112,6 +112,11 @@ class Settings:
     tts_speaker_id: Optional[int] = None
     tts_idle_unload_s: float = 300.0
 
+    # Reply chain for what no local command matched, in order: ``pawn``
+    # (pawn-server) and/or ``local`` (the intent LLM answering briefly).
+    # Local commands always run first and never reach the server.
+    brain_chain: Any = field(default_factory=lambda: ["pawn", "local"])
+
     # Point 2 — LLM rephrasing of replies (same model as the intent parser).
     phrase_enabled: bool = True
     # System-prompt persona; empty = built-in default for reply_language.
@@ -149,6 +154,12 @@ class Settings:
     # Path the settings were loaded from (informational).
     config_path: Optional[str] = None
     extra: dict = field(default_factory=dict)
+
+    def chain(self) -> list[str]:
+        """``brain.chain`` as a clean list (a comma string is accepted too)."""
+        raw = self.brain_chain
+        items = raw.split(",") if isinstance(raw, str) else list(raw or [])
+        return [s for s in (str(i).strip().lower() for i in items) if s in ("pawn", "local")]
 
     def commands_state_path(self) -> Optional[Path]:
         """Runtime toggles + plugin state (JSON). ``state_file: null`` disables."""
@@ -265,6 +276,7 @@ YAML_KEYS: dict[tuple[str, str], str] = {
     ("phrase", "max_sentences"): "phrase_max_sentences",
     ("phrase", "first_sentence_timeout_s"): "phrase_first_sentence_timeout_s",
     ("phrase", "intents"): "phrase_intents",
+    ("brain", "chain"): "brain_chain",
     ("barge_in", "enabled"): "barge_in_enabled",
     ("barge_in", "threshold"): "barge_in_threshold",
     ("barge_in", "frames"): "barge_in_frames",

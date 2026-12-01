@@ -170,6 +170,13 @@ phrase:
   # (radio.* replies are never reworded: the guard can't protect station names)
   intents: all
 
+brain:
+  # Who answers what no local command matched, in order: pawn (pawn-server,
+  # with memory and tools) and/or local (a short answer from the intent LLM,
+  # offline). An unreachable server is skipped for a minute. Local commands
+  # always run first and never reach the server. [] = local commands only.
+  chain: [pawn, local]
+
 commands:
   # Command plugins switched off by default (HUD → MODULES toggles override
   # this and are saved in state_file). Core cannot be disabled.
@@ -220,6 +227,13 @@ commands:
     # and "sblocca col telefono" asks the phone for a fingerprint instead of
     # the keypad. Set false to keep the voice turns anonymous.
     link_device: true
+    # Model for voice turns (pawn-server catalog id, e.g. groq@llama-3.1-8b-instant);
+    # empty = the server's devices.voice_model.
+    model: ""
+    # Keep one rolling conversation per device (POST /v1/pawn/voice/session):
+    # a new "parliamo" continues it until the server rolls it over or you say
+    # "nuova conversazione". False = a fresh conversation each time.
+    session: true
   device:
     # Link to pawn-server as a registered assistant: runs speak / notify /
     # timer_set commands the agent sends, and reports presence so the agent

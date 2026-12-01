@@ -2,8 +2,9 @@
 
 ``POST /v1/pawn/voice`` (SSE turn), the rolling session
 (``/v1/pawn/voice/session``), plus the hand-off and phone-approved access
-calls. Protocol: pawnai ``docs/VOICE_PROTOCOL.md``; golden transcripts
-in ``tests/contracts/voice`` (synced from pawnai, never edit them here).
+calls and quick drops (``POST /v1/assistants/drops``). Protocol: pawnai
+``docs/VOICE_PROTOCOL.md``; golden transcripts in ``tests/contracts/voice``
+(synced from pawnai, never edit them here).
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ class VoiceAnswer:
     controls: list[str] = field(default_factory=list)
     # Markdown detail for the screen only; never spoken.
     display: Optional[str] = None
+    # Catalog id that answered (``done.model``), when the server says.
+    model: Optional[str] = None
 
 
 def iter_sse(lines: Iterator[bytes]) -> Iterator[tuple[str, dict]]:
@@ -148,6 +151,21 @@ class PawnClient:
             body["new"] = True
         return self._json("POST", "/v1/pawn/voice/session", body) or {}
 
+    def drop(self, text: str, *, device_id: Optional[str] = None, lang: str = "it") -> dict:
+        """Save one quick drop (``POST /v1/assistants/drops``): no model turn.
+
+        Returns ``{"receipt": {...}, "speak": "Annotato."}``.
+        """
+        body: dict[str, Any] = {"text": text, "lang": lang}
+        if device_id:
+            body["device_id"] = device_id
+        return self._json("POST", "/v1/assistants/drops", body) or {}
+
+    def models(self) -> list[str]:
+        """Catalog ids the server offers (``GET /v1/pawn/models``)."""
+        out = self._json("GET", "/v1/pawn/models") or {}
+        return [str(m["id"]) for m in out.get("models") or [] if isinstance(m, dict) and m.get("id")]
+
     def active_thread(self, exclude_device: Optional[str] = None) -> Optional[dict]:
         """The newest voice conversation another assistant could hand over (or None)."""
         path = "/v1/pawn/voice/active"
@@ -196,6 +214,7 @@ def read_voice_stream(
         elif event == "done":
             if answer is not None:
                 answer.run_id = data.get("run_id")
+                answer.model = data.get("model") or None
             break
     if answer is None:
         raise PawnError("no answer")

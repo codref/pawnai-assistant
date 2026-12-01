@@ -4,3 +4,4 @@ clock.date = date.today
 core.cancel = cancel
 core.greeting = greeting
 core.help = help
+note.drop = note.drop

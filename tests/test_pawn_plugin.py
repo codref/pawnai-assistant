@@ -537,3 +537,201 @@ def test_reading_requests_still_go_to_the_agent(env, text):
     pawn.client.display = "- x"
     router.handle("dimmi")
     assert router.handle(text).source == "floor", text
+
+
+# ── Rolling session, reply chain, breaker ─────────────────────────────────────
+
+
+class SessionClient(FakeClient):
+    def __init__(self, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.sessions: list[dict[str, Any]] = []
+        self.key = "voice:dev:1"
+
+    def session(self, device_id, *, lang="it", new=False):
+        self.sessions.append({"device_id": device_id, "new": new})
+        if new:
+            self.key = "voice:dev:2"
+        return {"conversation": self.key, "resumed": not new, "turns": 4 if not new else 0, "model": "groq@fast"}
+
+
+def _chain_env(chain, local=None):
+    ctx = CommandContext(now=lambda: datetime(2026, 11, 29, 9, 0))
+    reg = CommandRegistry(
+        config={"pawn": {"server_url": "http://x", "model": "groq@fast"}}, entry_points=False
+    )
+    router = CommandRouter(ctx=ctx, registry=reg, chain=chain, local_reply=local)
+    pawn = reg.get("pawn")
+    assert isinstance(pawn, PawnCommand)
+    pawn.client = SessionClient()
+    pawn.clock = Clock()
+    pawn.cue = lambda: None
+    pawn.device_id = "dev"
+    return ctx, router, pawn, reg
+
+
+def test_session_rolls_across_conversations_and_new_starts_over():
+    ctx, router, pawn, reg = _chain_env(["pawn"])
+    try:
+        router.handle("parliamo")
+        router.handle("come va?")
+        assert pawn.client.calls[-1]["conversation"] == "voice:dev:1"
+        assert pawn.client.calls[-1]["model"] == "groq@fast" and pawn.client.calls[-1]["device_id"] == "dev"
+        router.handle("fine conversazione")
+        assert ctx.floor is None and pawn.conversation == "voice:dev:1"
+        router.handle("parliamo")  # next wake: asks the server again, which resumes
+        assert len(pawn.client.sessions) == 2 and pawn.conversation == "voice:dev:1"
+        res = router.handle("nuova conversazione")
+        assert res.intent == "pawn.new" and "nuova" in res.reply.lower()
+        assert pawn.client.sessions[-1]["new"] is True and pawn.conversation == "voice:dev:2"
+    finally:
+        reg.shutdown()
+
+
+def test_server_end_control_keeps_the_session():
+    ctx, router, pawn, reg = _chain_env(["pawn"])
+    try:
+        router.handle("parliamo")
+        pawn.client.controls = ["end"]
+        router.handle("ok grazie, basta così per oggi direi")
+        assert ctx.floor is None and pawn.conversation == "voice:dev:1"
+    finally:
+        reg.shutdown()
+
+
+def test_unmatched_phrase_goes_to_pawn_and_opens_the_floor():
+    ctx, router, pawn, reg = _chain_env(["pawn", "local"], local=lambda t, l: "locale")
+    try:
+        res = router.handle("raccontami la storia di Genova")
+        assert res.source == "pawn" and res.reply == "Ciao, eccomi."
+        assert ctx.floor == "pawn"  # follow-ups need no wake word
+    finally:
+        reg.shutdown()
+
+
+def test_local_commands_never_reach_the_server():
+    ctx, router, pawn, reg = _chain_env(["pawn", "local"], local=lambda t, l: "locale")
+    try:
+        res = router.handle("che ore sono")
+        assert res.intent == "time.now" and pawn.client.calls == []
+    finally:
+        reg.shutdown()
+
+
+def test_unreachable_pawn_falls_to_local_and_trips_the_breaker():
+    heard: list[str] = []
+    ctx, router, pawn, reg = _chain_env(
+        ["pawn", "local"], local=lambda t, l: heard.append(t) or "Genova è antica."
+    )
+    try:
+        pawn.client.fail = True
+        res = router.handle("raccontami la storia di Genova")
+        assert res.source == "local" and res.reply == "Genova è antica."
+        assert res.skipped == ["pawn: declined"] and ctx.floor is None
+        assert "retrying" in (pawn.unavailable() or "")
+        calls = len(pawn.client.calls)
+        res = router.handle("e di Torino?")
+        assert res.source == "local" and res.skipped[0].startswith("pawn: unreachable")
+        assert len(pawn.client.calls) == calls  # skipped without a network call
+        pawn.clock.t += 61
+        assert pawn.unavailable() is None
+    finally:
+        reg.shutdown()
+
+
+def test_local_first_answers_without_the_server():
+    ctx, router, pawn, reg = _chain_env(["local", "pawn"], local=lambda t, l: "Risposta locale.")
+    try:
+        res = router.handle("raccontami la storia di Genova")
+        assert res.source == "local" and pawn.client.calls == []
+        none = _chain_env(["local", "pawn"], local=lambda t, l: None)
+        try:
+            assert none[1].handle("raccontami la storia di Genova").source == "pawn"
+        finally:
+            none[3].shutdown()
+    finally:
+        reg.shutdown()
+
+
+def test_floor_holder_offline_hands_the_turn_to_local():
+    ctx, router, pawn, reg = _chain_env(["pawn", "local"], local=lambda t, l: "offline ok")
+    try:
+        router.handle("parliamo")
+        pawn.client.fail = True
+        res = router.handle("dimmi qualcosa di bello")
+        assert res.source == "local" and res.reply == "offline ok"
+        assert res.skipped == ["pawn: unreachable"]
+    finally:
+        reg.shutdown()
+
+
+def test_empty_chain_keeps_the_old_unknown_reply():
+    ctx, router, pawn, reg = _chain_env([])
+    try:
+        assert router.handle("raccontami la storia di Genova").intent == "unknown"
+    finally:
+        reg.shutdown()
+
+
+# --------------------------------------------------------------------- quick drops
+
+
+class DropClient(FakeClient):
+    def __init__(self, speak: str = "Annotato.", error: PawnError | None = None) -> None:
+        super().__init__()
+        self.speak, self.error = speak, error
+        self.drops: list[dict[str, Any]] = []
+
+    def drop(self, text, *, device_id=None, lang="it"):
+        self.drops.append({"text": text, "device_id": device_id, "lang": lang})
+        if self.error is not None:
+            raise self.error
+        return {"receipt": {"id": "d1", "duplicate": False}, "speak": self.speak}
+
+
+@pytest.mark.parametrize(
+    "said,text",
+    [
+        ("nota: chiama Anna per il preventivo", "chiama Anna per il preventivo"),
+        ("Nota, comprare il latte.", "comprare il latte."),
+        ("drop: ask for three quotes", "ask for three quotes"),
+        ("ok pawn, appunta: !task rivedere il budget", "!task rivedere il budget"),
+        ("segna : dentista giovedì", "dentista giovedì"),
+    ],
+)
+def test_drop_posts_text_and_speaks_server_reply(env, said, text):
+    ctx, router, pawn = env
+    pawn.client = DropClient()
+    pawn.device_id = "dev-1"
+    res = router.handle(said)
+    assert res.intent == "note.drop" and res.source == "fastpath"
+    assert res.reply == "Annotato."
+    assert pawn.client.drops == [{"text": text, "device_id": "dev-1", "lang": "it"}]
+    assert pawn.client.calls == []  # no voice turn
+    assert ctx.floor is None and not pawn.in_conversation  # no conversation opened
+
+
+@pytest.mark.parametrize("said", ["note che cosa hai detto", "nota", "prendi nota di questo"])
+def test_no_drop_without_colon_or_comma(env, said):
+    _, router, pawn = env
+    pawn.client = DropClient()
+    assert router.classify(said).intent != "note.drop"
+
+
+def test_drop_inside_conversation_keeps_the_floor_and_skips_the_server_turn(env):
+    ctx, router, pawn = env
+    pawn.client = DropClient(speak="Già annotato.")
+    router.handle("parliamo")
+    key = pawn.conversation
+    res = router.handle("nota: comprare il latte")
+    assert res.intent == "note.drop" and res.reply == "Già annotato."
+    assert pawn.client.calls == []
+    assert ctx.floor == "pawn" and pawn.conversation == key
+
+
+def test_drop_failure_says_a_short_line(env):
+    ctx, router, pawn = env
+    pawn.client = DropClient(error=PawnError("HTTP 503: vault is not configured", status=503))
+    ctx.lang = "en"
+    res = router.handle("note: call Anna")
+    assert res.reply == "I couldn't save the note."

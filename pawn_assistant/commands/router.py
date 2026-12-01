@@ -1,11 +1,17 @@
-"""Transcript → intent → reply. Fast-path first, local LLM on a miss."""
+"""Transcript → intent → reply. Fast-path first, local LLM on a miss.
+
+What still matches no command walks the reply chain (``brain.chain``):
+``pawn`` (pawn-server, through the pawn command) and/or ``local`` (a brief
+answer from the local LLM), in the user's order. The first backend that is
+available and answers wins; local commands never reach the server.
+"""
 
 from __future__ import annotations
 
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional, Protocol
+from typing import Any, Callable, Optional, Protocol, Sequence
 
 from pawn_assistant.commands.base import UNKNOWN, Command, CommandContext
 from pawn_assistant.commands.fastpath import FastPath
@@ -27,9 +33,11 @@ class CommandResult:
     intent: str
     slots: dict[str, Any] = field(default_factory=dict)
     reply: str = ""
-    source: str = "fastpath"  # fastpath | llm | none | floor
+    source: str = "fastpath"  # fastpath | llm | none | floor | pawn | local
     parse_ms: float = 0.0
     score: Optional[float] = None
+    # Reply-chain backends passed over ("pawn: unreachable").
+    skipped: list[str] = field(default_factory=list)
 
     def as_event(self) -> dict[str, Any]:
         return {
@@ -49,6 +57,8 @@ class CommandRouter:
         llm: Optional[IntentParser] = None,
         fastpath_ratio: float = 0.85,
         registry: Optional[CommandRegistry] = None,
+        chain: Sequence[str] = (),
+        local_reply: Optional[Callable[[str, str], Optional[str]]] = None,
     ) -> None:
         self.ctx = ctx or CommandContext()
         if registry is None:
@@ -58,6 +68,54 @@ class CommandRouter:
             registry.setup(self.ctx)
         self.llm = llm
         self.fastpath = FastPath(registry, min_ratio=fastpath_ratio)
+        self.chain = [str(c).strip().lower() for c in chain if str(c).strip()]
+        self.local_reply = local_reply
+
+    # ------------------------------------------------------------------ chain
+
+    def _pawn(self) -> Optional[Command]:
+        cmd = self.registry.get("pawn")
+        if cmd is None or not self.registry.is_enabled("pawn") or not hasattr(cmd, "ask"):
+            return None
+        return cmd
+
+    def _chain_reply(
+        self, text: str, *, exclude: Optional[str] = None, skipped: Optional[list[str]] = None
+    ) -> Optional[CommandResult]:
+        skipped = skipped if skipped is not None else []
+        self.ctx.utterance = text
+        self.ctx.norm = strip_fillers(normalize(text))
+        for name in self.chain:
+            if name == exclude:
+                continue
+            t0 = time.perf_counter()
+            reply: Optional[str] = None
+            if name == "pawn":
+                cmd = self._pawn()
+                why = "disabled" if cmd is None else cmd.unavailable()  # type: ignore[attr-defined]
+                if why:
+                    skipped.append(f"pawn: {why}")
+                    continue
+                reply = cmd.ask(text, self.ctx)  # type: ignore[union-attr]
+            elif name == "local":
+                if self.local_reply is None:
+                    skipped.append("local: no local model")
+                    continue
+                reply = self.local_reply(text, self.ctx.lang)
+            else:
+                continue
+            if reply is None:
+                skipped.append(f"{name}: declined")
+                continue
+            return CommandResult(
+                text=text,
+                intent=f"{name}.converse",
+                reply=reply,
+                source=name,
+                parse_ms=(time.perf_counter() - t0) * 1000.0,
+                skipped=skipped,
+            )
+        return None
 
     def classify(self, text: str) -> CommandResult:
         t0 = time.perf_counter()
@@ -105,6 +163,17 @@ class CommandRouter:
         """Fast-path only: the owner's own intents, or an exact generic stop."""
         t0 = time.perf_counter()
         norm = strip_fillers(normalize(text))
+        # A raw match ("nota: …") is an explicit command: it wins over the floor.
+        raw = self.registry.raw_match(text)
+        if raw is not None:
+            return CommandResult(
+                text=text,
+                intent=raw.intent,
+                slots=raw.slots,
+                source="fastpath",
+                parse_ms=(time.perf_counter() - t0) * 1000.0,
+                score=raw.score,
+            )
         fast = None
         try:
             fast = owner.fast_match(norm) if norm else None
@@ -138,6 +207,14 @@ class CommandRouter:
             result = routed
         else:
             result = self.classify(text)
+            if result.intent == UNKNOWN and self.chain:
+                answered = self._chain_reply(text)
+                if answered is not None:
+                    logger.info(
+                        "command %r → chain %s (%.0f ms, skipped %s) → %r",
+                        text, answered.source, answered.parse_ms, answered.skipped, answered.reply,
+                    )
+                    return answered
         handler = self.registry.handler_for(result.intent)
         if handler is None:  # disabled meanwhile, or a stale LLM answer
             result.intent, result.slots = UNKNOWN, {}
@@ -163,7 +240,16 @@ class CommandRouter:
         result = CommandResult(text=text, intent=f"{owner.name}.converse", source="floor")
         t0 = time.perf_counter()
         try:
-            result.reply = owner.converse(text, self.ctx)
+            reply = owner.try_converse(text, self.ctx)
+            if reply is None:
+                # The holder (pawn-server) can't answer: let the rest of the chain try.
+                skipped = [f"{owner.name}: unreachable"]
+                answered = self._chain_reply(text, exclude=owner.name, skipped=skipped)
+                if answered is not None:
+                    return answered
+                result.skipped = skipped
+                reply = owner.converse(text, self.ctx)
+            result.reply = reply
         except Exception:  # noqa: BLE001
             logger.exception("converse %s failed", owner.name)
             result.reply = self.ctx.t("Qualcosa è andato storto.", "Something went wrong.")

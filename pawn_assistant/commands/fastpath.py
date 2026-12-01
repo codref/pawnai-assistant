@@ -46,11 +46,15 @@ class FastPath:
     def match(self, text: str) -> Optional[FastMatch]:
         if self._version != self.registry.version:
             self._rebuild()
+        # Punctuation-marked intents ("nota: …") before normalisation drops it.
+        hit = self.registry.raw_match(text)
+        if hit is not None:
+            return hit
         norm = strip_fillers(normalize(text))
         if not norm:
             return None
 
-        # Slot intents first (plugin regexes).
+        # Slot intents next (plugin regexes).
         hit = self.registry.fast_match(norm)
         if hit is not None:
             return hit

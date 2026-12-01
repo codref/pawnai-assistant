@@ -26,3 +26,12 @@ it | riprendi la conversazione | pawn.resume
 en | continue here | pawn.resume
 it | sblocca col telefono | pawn.unlock_phone
 en | unlock with the phone | pawn.unlock_phone
+it | nuova conversazione | pawn.new
+it | ricominciamo da capo | pawn.new
+en | new conversation | pawn.new
+en | start over | pawn.new
+it | nota: chiama Anna per il preventivo | note.drop
+it | nota, comprare il latte | note.drop
+en | note: call Anna about the quote | note.drop
+en | drop: ask for three quotes | note.drop
+it | note che cosa hai detto | -

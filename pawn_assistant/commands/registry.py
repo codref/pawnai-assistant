@@ -266,6 +266,17 @@ class CommandRegistry:
     def handler_for(self, name: str) -> Optional[Handler]:
         return self._handlers.get(name)
 
+    def raw_match(self, text: str) -> Optional[FastMatch]:
+        for cmd in self.commands():
+            try:
+                hit = cmd.raw_match(text)
+            except Exception:  # noqa: BLE001
+                logger.exception("command %s raw_match failed", cmd.name)
+                continue
+            if hit is not None and hit.intent in self._handlers:
+                return hit
+        return None
+
     def fast_match(self, norm: str) -> Optional[FastMatch]:
         for cmd in self.commands():
             try:

@@ -39,6 +39,13 @@ def test_golden_voice_stream(case: dict) -> None:
     assert answer.controls == want["controls"]
     assert answer.display == want["display"]
     assert answer.run_id == want["run_id"]
+    assert answer.model == case.get("model")
+
+
+def test_golden_session_shape() -> None:
+    body = json.loads((CONTRACTS / "voice" / CASES["session"]["file"]).read_text(encoding="utf-8"))
+    assert body["conversation"].startswith("voice:")
+    assert {"conversation", "resumed", "turns", "access", "model"} <= set(body)
 
 
 def test_golden_device_stream() -> None:
@@ -72,7 +79,14 @@ def _fixtures() -> list[tuple[str, str, str]]:
 
 @pytest.fixture(scope="module")
 def router():
-    reg = CommandRegistry(config={"pawn": {"server_url": "http://x"}}, entry_points=False, state_path=None)
+    # Recorder's "nota …" fast-path would steal the shared "note che cosa hai
+    # detto" negative case for note.drop; these fixtures are the cross-client
+    # grammar, not session-recording.
+    reg = CommandRegistry(
+        config={"disabled": ["recorder"], "pawn": {"server_url": "http://x"}},
+        entry_points=False,
+        state_path=None,
+    )
     r = CommandRouter(ctx=CommandContext(), registry=reg)
     yield r
     reg.shutdown()

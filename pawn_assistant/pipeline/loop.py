@@ -128,11 +128,15 @@ class WakeLoop:
         self.router: Optional[CommandRouter] = None
         if settings.intent_enabled:
             self.llm = make_llm(settings, self.commands.intents(), self.remote)
+            from pawn_assistant.commands.local_reply import LocalReplier
+
             self.router = CommandRouter(
                 ctx=self.ctx,
                 llm=self.llm,
                 fastpath_ratio=settings.intent_fastpath_ratio,
                 registry=self.commands,
+                chain=settings.chain(),
+                local_reply=LocalReplier(self.llm),
             )
             llm = self.llm
             self.commands.add_listener(lambda: llm.set_intents(self.commands.intents()))

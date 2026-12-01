@@ -230,6 +230,14 @@ class Command:
         """Zero-LLM match on normalised text (slot-bearing intents)."""
         return None
 
+    def raw_match(self, text: str) -> Optional[FastMatch]:
+        """Zero-LLM match on the raw utterance (punctuation kept), tried first.
+
+        For intents marked by punctuation ("nota: …"), which normalisation
+        erases. A hit wins even while another command holds the floor.
+        """
+        return None
+
     def is_active(self) -> bool:
         """True while something is running that a generic 'stop' could end."""
         return False
@@ -247,6 +255,11 @@ class Command:
     def converse(self, text: str, ctx: CommandContext) -> str:
         """Floor holder only: handle a free-form utterance, return the reply."""
         return ""
+
+    def try_converse(self, text: str, ctx: CommandContext) -> Optional[str]:
+        """:meth:`converse` as a reply-chain step: None = can't answer now
+        (server unreachable), so the router tries the next backend."""
+        return self.converse(text, ctx)
 
     def on_floor_timeout(self, ctx: CommandContext) -> None:
         """Floor holder only: nobody spoke in the follow-up window.

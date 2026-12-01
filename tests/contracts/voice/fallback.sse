@@ -1,0 +1,8 @@
+event: progress
+data: {"kind": "fallback", "text": "Retrying with fallback@small…"}
+
+event: answer
+data: {"content": "Eccomi, ora ti sento.", "access": "chat", "controls": []}
+
+event: done
+data: {"conversation": "voice:contract", "run_id": "run-2", "access": "chat", "model": "fallback@small"}

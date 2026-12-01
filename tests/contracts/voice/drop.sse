@@ -1,0 +1,5 @@
+event: answer
+data: {"content": "Annotato.", "access": "chat", "controls": []}
+
+event: done
+data: {"conversation": "voice:contract", "run_id": null, "access": "chat"}
