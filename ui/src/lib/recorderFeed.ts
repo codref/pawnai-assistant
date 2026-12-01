@@ -4,6 +4,7 @@ import { Notify } from "quasar";
 import type { RecStatus } from "@/stores/recorder";
 import { useRecorder, fmtClock } from "@/stores/recorder";
 import { useLog } from "@/stores/log";
+import { useHudUi } from "@/stores/ui";
 import { onServerMessage } from "./hud";
 
 interface RecEvent {
@@ -58,9 +59,11 @@ export function onRecorderEvent(ev: RecEvent): void {
       break;
     case "ambient_opened":
       log.push("rec", "ambient: conversation detected, listening…", [], "◌");
+      useHudUi().openAmbient(); // the window shows the take is live and steers it
       break;
     case "ambient_promoted":
       log.push("rec", `ambient: recording “${ev.title || ev.label}” as ${ev.label}`, [], "◉");
+      useHudUi().openAmbient();
       break;
     case "ambient_rejected":
       log.push("rec", `ambient: not kept${ev.reason ? ` · ${ev.reason}` : ""}`, [], "○");
@@ -95,9 +98,10 @@ export function installRecorderFeed(): void {
     if (m.op === "status") {
       const { type: _t, op: _o, ...s } = m;
       rec.setStatus(s as unknown as RecStatus);
-    } else if (m.op === "level") {
+    } else if (m.op === "level" || m.op === "ambient_level") {
       const peaks = Array.isArray(m.peaks) ? (m.peaks as unknown[]).map(Number).filter(Number.isFinite) : [];
-      rec.pushLevel(Number(m.db ?? -90), peaks);
+      if (m.op === "level") rec.pushLevel(Number(m.db ?? -90), peaks);
+      else rec.pushAmbientLevel(Number(m.db ?? -90), peaks);
     } else if (m.op === "event") {
       onRecorderEvent(m as unknown as RecEvent);
     }

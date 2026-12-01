@@ -59,6 +59,8 @@ def ambient_of(snap: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
     kept = [c for c in amb.get("candidates") or [] if c.get("state") in ("rejected", "undecided", "failed")]
     return {
         "enabled": bool(amb.get("enabled")),
+        "source": amb.get("source") or "",
+        "meter": bool(amb.get("meter")),
         "paused": amb.get("paused"),
         "error": amb.get("error"),
         "checker": bool(amb.get("checker")),
@@ -76,6 +78,8 @@ def _cand(c: dict[str, Any]) -> dict[str, Any]:
         "reason": c.get("reason") or "",
         "started_at": c.get("started_at"),
         "closed": bool(c.get("closed")),
+        "closed_at": c.get("closed_at"),
+        "close_reason": c.get("close_reason") or "",
         "speech_s": round(float(c.get("speech_s") or 0.0)),
         "duration_s": round(float(c.get("duration_s") or 0.0)),
         "error": c.get("error"),
@@ -208,6 +212,8 @@ class RecorderRelay:
             self.on_change(self.status, events)
         elif name == "level":
             self.publish({"type": "recorder", "op": "level", **level_of(payload)})
+        elif name == "ambient_level":
+            self.publish({"type": "recorder", "op": "ambient_level", **level_of(payload)})
 
     def _emit_status(self) -> None:
         self.publish({"type": "recorder", "op": "status", **self.status})

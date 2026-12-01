@@ -198,3 +198,26 @@ def test_persist_on_pipewire_writes_a_pulse_cmd_drop_in(pulse, monkeypatch, tmp_
     out = pc.unpersist()
     assert out["persisted"] is False
     assert not path.exists()
+
+
+def test_list_sources_kinds_descriptions_and_combined(pulse, monkeypatch):
+    base = pulse.__call__
+
+    def pactl(*args: str) -> str:
+        if args == ("list", "sources"):
+            return (
+                "Source #0\n\tState: IDLE\n\tName: alsa_output.analog-stereo.monitor\n"
+                "\tDescription: Monitor of Built-in Audio\n"
+                "Source #1\n\tName: alsa_input.analog-stereo\n\tDescription: Room mic\n"
+            )
+        if args == ("get-default-source",):
+            return "alsa_input.analog-stereo\n"
+        return base(*args)
+
+    monkeypatch.setattr(pc, "_pactl", pactl)
+    out = pc.list_sources()
+    assert out == [
+        {"name": "alsa_output.analog-stereo.monitor", "description": "Monitor of Built-in Audio", "kind": "monitor", "default": False},
+        {"name": "alsa_input.analog-stereo", "description": "Room mic", "kind": "mic", "default": True},
+        {"name": pc.MONITOR, "description": "Mic + speaker (combined)", "kind": "monitor", "default": False},
+    ]

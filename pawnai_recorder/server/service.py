@@ -11,6 +11,7 @@ from .catalog import load_catalog, overlay_live, session_by_id
 from .settings import ConfigError, RecorderSettings
 
 _SESSION_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+_SOURCE = re.compile(r"^[A-Za-z0-9._:@+-]{1,200}$")  # pulse source names and @DEFAULT_*@ aliases
 _MISSING = object()
 
 
@@ -203,8 +204,9 @@ class RecorderService:
     # ------------------------------------------------------------ ambient
 
     def _ambient(self, method: str, route: str, body: dict) -> dict:
-        """``GET /ambient``, ``POST /ambient/{enable|disable}``,
-        ``POST /ambient/candidates/{id}/{promote|discard|rename}`` (body ``{label}``)."""
+        """``GET /ambient``, ``POST /ambient/{enable|disable}``, ``POST /ambient/cut``
+        (body ``{label}``), ``POST /ambient/meter`` (body ``{on}``), ``GET /ambient/sources``, ``POST /ambient/source`` (body
+        ``{source}``), ``POST /ambient/candidates/{id}/{promote|discard|rename}`` (body ``{label}``)."""
         monitor = getattr(self.session, "ambient", None)
         if monitor is None:
             raise ApiError(404, "ambient recording is not configured")
@@ -216,6 +218,34 @@ class RecorderService:
                 monitor.start()
             else:
                 monitor.stop()
+            return monitor.summary()
+        if method == "POST" and route == "/ambient/meter":
+            on = body.get("on")
+            if not isinstance(on, bool):
+                raise ApiError(400, "on must be a boolean")
+            monitor.set_meter(on)
+            return monitor.summary()
+        if method == "POST" and route == "/ambient/cut":
+            label = body.get("label")
+            if label is not None and not isinstance(label, str):
+                raise ApiError(400, "label must be a string")
+            cand = monitor.cut((label or "").strip() or None)
+            return {"candidate": cand.public() if cand is not None else None, "ambient": monitor.summary()}
+        if method == "GET" and route == "/ambient/sources":
+            from pawnai_recorder.core import pulse_combined
+
+            try:
+                sources = pulse_combined.list_sources()
+            except pulse_combined.PulseError as exc:
+                raise ApiError(503 if exc.missing else 500, exc.message) from exc
+            return {"sources": sources, "current": monitor.source}
+        if method == "POST" and route == "/ambient/source":
+            source = body.get("source")
+            if not isinstance(source, str) or not _SOURCE.match(source):
+                raise ApiError(400, "source must be a PulseAudio source name")
+            if monitor.enabled:
+                self._ensure_combined_for(source)
+            monitor.set_source(source)
             return monitor.summary()
         parts = route.split("/")
         # ["", "ambient", "candidates", id, action]

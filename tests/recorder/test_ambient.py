@@ -384,3 +384,176 @@ def test_service_without_ambient_is_404(tmp_path):
     with pytest.raises(ApiError) as err:
         svc.handle("GET", "/ambient", None)
     assert err.value.status == 404
+
+
+# --------------------------------------------------------------------------- cut / source switch
+
+
+def test_cut_keeps_and_sends_the_open_conversation(tmp_path):
+    gate = threading.Event()
+
+    def checker(audio, sr):  # a slow checker that would reject: the cut wins
+        gate.wait(5)
+        return {"coherent": False, "reason": "tv"}
+
+    mon = make_monitor(tmp_path, checker)
+    run(mon, SPEECH, 2.5)  # open, not checked yet
+    cand = only(mon)
+    assert cand.state == "listening" and not cand.closed
+
+    got = mon.cut("Call with Bob")
+    assert got is cand and cand.closed and cand.close_reason == "cut"
+    wait_for(lambda: cand.state == "published")
+    assert mon.session.queue_producer.published[0]["session"] == "call-with-bob"
+    assert mon.current is None and not mon.seg.open
+    gate.set()
+
+    run(mon, SPEECH, 2.5)  # the next conversation opens normally
+    assert mon.current is not None and mon.current is not cand and mon.current.state == "listening"
+
+
+def test_cut_during_check_is_not_overridden(tmp_path):
+    gate = threading.Event()
+
+    def checker(audio, sr):
+        gate.wait(5)
+        return {"coherent": False, "reason": "tv"}
+
+    mon = make_monitor(tmp_path, checker)
+    run(mon, SPEECH, 6)  # check running
+    cand = only(mon)
+    wait_for(lambda: cand.state == "checking")
+    mon.cut()
+    gate.set()
+    wait_for(lambda: cand.state == "published")
+    assert cand.label.startswith("amb-")
+
+
+def test_cut_with_nothing_open_is_none(tmp_path):
+    mon = make_monitor(tmp_path)
+    assert mon.cut() is None
+    assert mon.candidates == {}
+
+
+def test_set_source_cuts_keeps_and_switches(tmp_path):
+    mon = make_monitor(tmp_path)
+    run(mon, SPEECH, 2.5)
+    cand = only(mon)
+    mon.set_source("alsa_input.room_mic")
+    assert mon.source == "alsa_input.room_mic"
+    assert cand.closed and cand.close_reason == "source"
+    wait_for(lambda: cand.state == "published")
+    mon.set_source("alsa_input.room_mic")  # same source: no-op
+    assert mon.summary()["source"] == "alsa_input.room_mic"
+
+
+def test_read_loop_returns_cleanly_on_source_restart(tmp_path, monkeypatch):
+    import io
+
+    import pawnai_recorder.core.ambient as amb_mod
+
+    class FakeProc:
+        def __init__(self, *a, **kw) -> None:
+            self.stdout = io.BytesIO(b"")
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(amb_mod.subprocess, "Popen", FakeProc)
+    mon = make_monitor(tmp_path)
+
+    class Restart:  # _read_loop clears the flag on entry: simulate set_source() mid-read
+        def is_set(self) -> bool:
+            return True
+
+        def clear(self) -> None:
+            pass
+
+    mon._restart = Restart()  # type: ignore[assignment]
+    assert mon._read_loop(vad) is True
+    assert mon.error is None
+
+    mon._restart = threading.Event()
+    with pytest.raises(RuntimeError):
+        mon._read_loop(vad)
+
+
+def test_service_cut_and_source_routes(tmp_path, monkeypatch):
+    from pawnai_recorder.core import pulse_combined
+
+    mon = make_monitor(tmp_path)
+    svc = RecorderService(mon.session, tmp_path / "recordings.jsonl", capture={})
+    status, body = svc.handle("POST", "/ambient/cut", {})
+    assert status == 200 and body["candidate"] is None
+
+    run(mon, SPEECH, 2.5)
+    status, body = svc.handle("POST", "/ambient/cut", {"label": "Standup"})
+    assert body["candidate"]["state"] == "promoted" and body["candidate"]["label"] == "Standup"
+    with pytest.raises(ApiError) as err:
+        svc.handle("POST", "/ambient/cut", {"label": 3})
+    assert err.value.status == 400
+
+    status, body = svc.handle("POST", "/ambient/source", {"source": "alsa_input.mic"})
+    assert body["source"] == "alsa_input.mic"
+    for bad in ({}, {"source": ""}, {"source": "a b"}, {"source": "x;rm -rf"}):
+        with pytest.raises(ApiError) as err:
+            svc.handle("POST", "/ambient/source", bad)
+        assert err.value.status == 400
+
+    monkeypatch.setattr(pulse_combined, "list_sources", lambda: [{"name": "m", "description": "M", "kind": "mic", "default": True}])
+    status, body = svc.handle("GET", "/ambient/sources", None)
+    assert body == {"sources": [{"name": "m", "description": "M", "kind": "mic", "default": True}], "current": "alsa_input.mic"}
+
+    def boom():
+        raise pulse_combined.PulseError("pactl not found", missing=True)
+
+    monkeypatch.setattr(pulse_combined, "list_sources", boom)
+    with pytest.raises(ApiError) as err:
+        svc.handle("GET", "/ambient/sources", None)
+    assert err.value.status == 503
+
+
+# --------------------------------------------------------------------------- input meter
+
+
+def test_meter_bins_frames_at_20_per_second(tmp_path):
+    mon = make_monitor(tmp_path)
+    for _ in range(25):  # 1 s of 40 ms frames
+        mon._meter_frame(SPEECH)
+    seq, peaks = mon.level_trace.since(-1)
+    assert seq == 20 and len(peaks) == 20
+    assert all(abs(p - 3000 / 32768) < 1e-3 for p in peaks)
+    assert 90 < mon.level_db < 100  # ~ -20.8 dBFS on the 0..120 scale
+
+
+def test_service_meter_route_and_ambient_level_events(tmp_path):
+    from pawnai_recorder.server.http import iter_events
+
+    mon = make_monitor(tmp_path)
+    svc = RecorderService(mon.session, tmp_path / "recordings.jsonl", capture={})
+    with pytest.raises(ApiError) as err:
+        svc.handle("POST", "/ambient/meter", {"on": "yes"})
+    assert err.value.status == 400
+    _, body = svc.handle("POST", "/ambient/meter", {"on": True})
+    assert body["meter"] is True
+    mon.enabled = True  # as if started, without parec
+    for _ in range(10):
+        mon._meter_frame(SPEECH)
+
+    session = mon.session
+    session.subscribe = lambda cb: None
+    session.unsubscribe = lambda cb: None
+    stop = threading.Event()
+    gen = iter_events(session, stop, keepalive_s=5)
+    names = []
+    for name, payload in gen:
+        names.append(name)
+        if name == "ambient_level":
+            assert payload["peaks"] and payload["db"] > 0
+            break
+    stop.set()
+    gen.close()
+    assert names[0] == "snapshot" and names[-1] == "ambient_level"
+
+    svc.handle("POST", "/ambient/meter", {"on": False})
+    assert mon.meter is False

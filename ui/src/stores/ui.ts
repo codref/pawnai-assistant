@@ -4,6 +4,7 @@ import { storedRef } from "@/lib/prefs";
 import { useWindows } from "./windows";
 
 const MODULES = "sys:modules";
+export const AMBIENT = "sys:ambient";
 
 export const useHudUi = defineStore("hudUi", () => {
   const telemetry = storedRef("pawn.hud.telemetry", false);
@@ -28,5 +29,24 @@ export const useHudUi = defineStore("hudUi", () => {
       });
   }
 
-  return { telemetry, toggleTelemetry, toggleModules };
+  /** The ambient recording window (live capture, keep / cut & send / source). Opens or focuses. */
+  function openAmbient() {
+    useWindows().open({
+      id: AMBIENT,
+      kind: "ambient",
+      title: "AMBIENT",
+      anchor: "bl",
+      w: 340,
+      content: { type: "panel", panel: "ambient" },
+    });
+  }
+
+  function toggleAmbient() {
+    const wm = useWindows();
+    const win = wm.get(AMBIENT);
+    if (win && !win.closing && !win.minimized) wm.close(AMBIENT, "user");
+    else openAmbient();
+  }
+
+  return { telemetry, toggleTelemetry, toggleModules, openAmbient, toggleAmbient };
 });

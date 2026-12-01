@@ -4,6 +4,7 @@ import { useLog, LOG_MAX } from "./log";
 import { useTelemetry, SPARK_N } from "./telemetry";
 import { useWindows } from "./windows";
 import { useWidgets } from "./widgets";
+import { AMBIENT, useHudUi } from "./ui";
 import { socket } from "@/api/socket";
 import { frameBatch } from "@/lib/frame";
 
@@ -145,5 +146,19 @@ describe("recorder waveform peaks", () => {
     expect(rec.peaks.length).toBe(PEAK_HISTORY); // frozen after stop
     rec.setStatus({ reachable: true, recording: true });
     expect(rec.peaks.length).toBe(0);
+  });
+});
+
+describe("ambient window", () => {
+  it("opens one panel window, focuses it again, and toggles it closed", () => {
+    const ui = useHudUi();
+    const wm = useWindows();
+    ui.openAmbient();
+    ui.openAmbient();
+    const wins = wm.wins.filter((w) => w.id === AMBIENT);
+    expect(wins).toHaveLength(1);
+    expect(wins[0].content).toEqual({ type: "panel", panel: "ambient" });
+    ui.toggleAmbient();
+    expect(wm.get(AMBIENT)?.closing ?? true).toBe(true);
   });
 });

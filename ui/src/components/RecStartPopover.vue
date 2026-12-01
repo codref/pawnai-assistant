@@ -9,6 +9,7 @@ import {
   type CombinedStatus,
   type RecStartOptions,
 } from "@/api/settings";
+import { useHudUi } from "@/stores/ui";
 import { useRecorder } from "@/stores/recorder";
 import { errorText } from "@/api/http";
 import { COMBINED_MONITOR, buildSources, rememberSource, rememberedSource, toStartBody } from "@/lib/recStart";
@@ -28,6 +29,11 @@ const sinkNote = ref("");
 const rec = useRecorder();
 const ambient = computed(() => rec.ambient);
 const ambientBusy = ref(false);
+
+function openAmbientWindow() {
+  useHudUi().openAmbient();
+  emit("cancel");
+}
 
 async function toggleAmbient(on: boolean) {
   if (ambientBusy.value) return;
@@ -245,6 +251,9 @@ async function sink(action: CombinedAction) {
             <template v-else-if="ambient.current">{{ ambient.current.state }} · {{ ambient.current.title || "conversation" }}</template>
             <template v-else>listening</template>
           </span>
+          <button type="button" class="hud-btn rsp-amb-open" title="Live state, keep / cut & send, source" @click="openAmbientWindow">
+            Window
+          </button>
         </div>
         <ul v-if="ambient.kept.length" class="rsp-kept">
           <li v-for="c in ambient.kept" :key="c.id">
@@ -310,6 +319,9 @@ async function sink(action: CombinedAction) {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+}
+.rsp-amb-open {
+  margin-left: auto;
 }
 .rsp-sink-ctl {
   display: flex;

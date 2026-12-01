@@ -31,6 +31,8 @@ export interface RecStatus {
 
 export interface AmbientStatus {
   enabled: boolean;
+  source?: string; // PulseAudio source ambient listens on
+  meter?: boolean; // the recorder streams ambient_level (input waveform) while on
   paused?: string | null; // "manual" | "assistant"
   error?: string | null;
   checker: boolean;
@@ -53,6 +55,10 @@ export const useRecorder = defineStore("recorder", () => {
   // Not reactive on purpose: canvases read it per frame; peakTotal bumps on every push.
   const peaks: number[] = markRaw([]);
   const peakTotal = ref(0);
+  // Same envelope for the ambient listener's input (only streamed while its meter is on).
+  const ambPeaks: number[] = markRaw([]);
+  const ambPeakTotal = ref(0);
+  const ambLevelDb = ref(-90);
 
   const recording = computed(() => status.value.recording);
   const online = computed(() => status.value.reachable);
@@ -71,6 +77,14 @@ export const useRecorder = defineStore("recorder", () => {
     peaks.push(...add);
     if (peaks.length > PEAK_HISTORY) peaks.splice(0, peaks.length - PEAK_HISTORY);
     peakTotal.value += add.length;
+  }
+
+  function pushAmbientLevel(db: number, add: number[] = []) {
+    ambLevelDb.value = Number.isFinite(db) ? db : -90;
+    if (!add.length) return;
+    ambPeaks.push(...add);
+    if (ambPeaks.length > PEAK_HISTORY) ambPeaks.splice(0, ambPeaks.length - PEAK_HISTORY);
+    ambPeakTotal.value += add.length;
   }
 
   /** Elapsed seconds at `now` (advanced from the last status, no drift between pushes). */
@@ -94,6 +108,9 @@ export const useRecorder = defineStore("recorder", () => {
     levelDb,
     peaks,
     peakTotal,
+    ambPeaks,
+    ambPeakTotal,
+    ambLevelDb,
     shotSeq,
     failSeq,
     stopSeq,
@@ -103,6 +120,7 @@ export const useRecorder = defineStore("recorder", () => {
     ambient,
     setStatus,
     pushLevel,
+    pushAmbientLevel,
     elapsedAt,
     chunkProgressAt,
   };

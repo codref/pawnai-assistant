@@ -140,6 +140,8 @@ export interface AmbientCandidate {
   reason: string;
   started_at?: string | null;
   closed: boolean;
+  closed_at?: string | null;
+  close_reason?: string;
   speech_s: number;
   duration_s: number;
   error?: string | null;
@@ -147,8 +149,21 @@ export interface AmbientCandidate {
 
 export type CandidateAction = "promote" | "discard" | "rename";
 
+/** A PulseAudio capture source ambient can listen on (``kind``: what a sink plays, or a mic). */
+export interface AmbientSource {
+  name: string;
+  description: string;
+  kind: "monitor" | "mic";
+  default: boolean;
+}
+
 export const recorderApi = {
   ambient: (on: boolean) => api("POST", `/api/recorder/ambient/${on ? "enable" : "disable"}`, {}),
+  cut: (label?: string) =>
+    api<{ candidate: AmbientCandidate | null }>("POST", "/api/recorder/ambient/cut", label ? { label } : {}),
+  sources: () => api<{ sources: AmbientSource[]; current: string }>("GET", "/api/recorder/ambient/sources"),
+  meter: (on: boolean) => api("POST", "/api/recorder/ambient/meter", { on }),
+  setSource: (source: string) => api("POST", "/api/recorder/ambient/source", { source }),
   candidate: (id: string, action: CandidateAction, label?: string) =>
     api("POST", `/api/recorder/ambient/candidates/${encodeURIComponent(id)}/${action}`, label ? { label } : {}),
   act: (action: "start" | "stop" | "flush" | "screenshot") => api("POST", `/api/recorder/${action}`, {}),
