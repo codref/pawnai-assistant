@@ -135,6 +135,12 @@ class CommandContext:
     # The YAML ``serve`` loaded (None = none found); plugins with their own
     # sections in it (the recorder) read them from here.
     config_path: Optional[str] = None
+    # Set by the voice loop once its models exist (after command setup): the
+    # remote-first ASR / LLM, the edge hub, and "is a voice turn running".
+    asr: Any = None
+    llm: Any = None
+    remote: Any = None
+    busy: Callable[[], bool] = lambda: False
 
     def t(self, it: str, en: str) -> str:
         return it if self.lang == "it" else en

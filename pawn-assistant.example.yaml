@@ -263,6 +263,23 @@ recorder:
     timestamp_format: "{ts}"
     datetime_format: "%y%m%d%H%M%S"
 
+  # Ambient recording: always-on listening. Voice activity groups speech into
+  # conversations; after check_after_s of speech the first minutes are
+  # transcribed (edge ASR) and judged by one LLM call. Coherent ones become
+  # sessions named amb-<yymmdd-HHMM>-<topic>, uploaded when they end and
+  # diarized only (kind: ambient, no item extraction). Rejected ones stay
+  # local for retention_days. Paused while a take runs or PAWN is talking.
+  # Toggle at runtime: HUD, or "attiva/disattiva l'ascolto ambientale".
+  ambient:
+    enabled: false
+    source: ""            # "" = capture.sink monitor / combined_io.monitor / default mic
+    vad_threshold: 0.45
+    open_speech_s: 8      # speech within open_window_s (30 s) that opens a conversation
+    close_gap_s: 120      # silence that closes it
+    check_after_s: 90     # speech seconds before the coherence check
+    retention_days: 3
+    check_model: ""       # pawn-server model for the check; "" = its background model
+
   # S3-compatible bucket the chunks and screenshots go to. Empty = keep them local.
   s3:
     bucket: ""

@@ -26,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from .client import RecorderError, start_body
+from .client import RecorderError, ambient_request, start_body
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +97,10 @@ class RecorderHost:
         self._audio_thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
         self.error: Optional[str] = None
+        # Ambient recording hooks, re-applied on every (re)build: the coherence
+        # checker (edge ASR + LLM) and "is PAWN in a voice turn" probe.
+        self.ambient_checker: Any = None
+        self.ambient_busy: Any = None
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -127,7 +131,7 @@ class RecorderHost:
     def _build(self) -> None:
         """New session + service + listener from the YAML. Runs on the audio thread."""
         from pawnai_recorder.core.config import AppConfig
-        from pawnai_recorder.server.runtime import build_session, capture_config
+        from pawnai_recorder.server.runtime import build_ambient, build_session, capture_config
         from pawnai_recorder.server.service import RecorderService
 
         self._reload.clear()
@@ -143,11 +147,19 @@ class RecorderHost:
         service = RecorderService(
             session, cfg.get_log_path(cfg.get_output_dir()), capture=capture_config(cfg)
         )
+        ambient = build_ambient(cfg, session, base_dir=base)
+        ambient.checker = self.ambient_checker
+        ambient.busy = self.ambient_busy
         with self._lock:
             self.session, self.service = session, service
             self._gen_stop = threading.Event()
         self.bind, token = api_settings(section)
         self._open_listener(token)
+        if ambient.s.enabled:
+            try:
+                service.handle("POST", "/ambient/enable", {})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("ambient recording not started: %s", getattr(exc, "message", exc))
         logger.info("recorder ready (audio in %s)", cfg.get_output_dir())
 
     def _open_listener(self, token: str) -> None:
@@ -175,6 +187,12 @@ class RecorderHost:
             httpd.stopping.set()
             httpd.shutdown()
             httpd.server_close()
+        ambient = getattr(session, "ambient", None) if session is not None else None
+        if ambient is not None:
+            try:
+                ambient.stop()
+            except Exception:
+                logger.exception("ambient stop failed")
         if session is not None:
             try:
                 session.close()  # stops an open take (we are its audio thread)
@@ -281,6 +299,9 @@ class LocalRecorderClient:
 
     def screenshot(self) -> dict:
         return self.call("POST", "/sessions/screenshot", {})
+
+    def ambient(self, action: Optional[str] = None, cid: Optional[str] = None, label: Optional[str] = None) -> dict:
+        return self.call(*ambient_request(action, cid, label))
 
     def events(self, timeout: float = 30.0) -> Iterator[tuple[str, dict]]:
         """Snapshots and levels straight from the session; ends when the host reloads or stops.

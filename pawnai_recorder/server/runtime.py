@@ -122,3 +122,42 @@ def _open_queue(config: AppConfig) -> Optional[SessionQueueProducer]:
     except Exception as exc:
         logger.warning(f"PawnQueue init failed: {exc} — publishing disabled")
         return None
+
+
+def ambient_source(config: AppConfig, configured: str = "") -> str:
+    """Where ambient listens: ``recorder.ambient.source``, else the capture sink's
+    monitor (``combined_io.monitor`` when that bus is set up), else the default mic."""
+    if configured:
+        return configured
+    sink = capture_sink(config)
+    if sink:
+        return sink if sink.endswith(".monitor") else f"{sink}.monitor"
+    combined = capture_config(config).get("combined")
+    if isinstance(combined, dict) and combined.get("ensure_on_start"):
+        return "combined_io.monitor"
+    return "@DEFAULT_SOURCE@"
+
+
+def build_ambient(config: AppConfig, session: RecordingSession, *, base_dir=None):
+    """The :class:`AmbientMonitor` for ``recorder.ambient`` (None when the block is absent).
+
+    It is built even when ``enabled`` is false so the HUD can switch it on at runtime;
+    the caller starts it when enabled.
+    """
+    from pawnai_recorder.core.ambient import AmbientMonitor, AmbientSettings
+
+    raw = config.get("ambient")
+    if not isinstance(raw, dict):
+        raw = {}
+    settings = AmbientSettings.from_mapping(raw)
+    if not settings.output_dir or settings.output_dir == "ambient":
+        settings.output_dir = str(config.get_output_dir() / "ambient")
+    monitor = AmbientMonitor(
+        settings,
+        session,
+        base_dir=base_dir,
+        source=ambient_source(config, settings.source),
+        notify=session._notify,
+    )
+    session.ambient = monitor
+    return monitor

@@ -145,6 +145,9 @@ class WakeLoop:
         self.tts: Optional[Any] = None  # PiperTTS | FallbackTTS
         if settings.tts_enabled:
             self.tts = make_tts(settings, self.remote)
+        # Plugins that run their own model calls (recorder ambient check).
+        self.ctx.asr, self.ctx.llm, self.ctx.remote = self.asr, self.llm, self.remote
+        self.ctx.busy = lambda: self._state not in (State.IDLE, State.STIR, State.FAULT)
 
         self.debug: Optional[DebugAudioDump] = None
         if settings.debug_audio_dir:

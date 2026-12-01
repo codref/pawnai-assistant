@@ -185,6 +185,7 @@ def _blank(session_id: str) -> dict:
         "screenshots": [],
         "take_ids": [session_id],
         "named": False,
+        "kind": "manual",
     }
 
 
@@ -196,6 +197,8 @@ def _apply_record(session: dict, record: dict) -> None:
         session["device_name"] = record.get("device_name") or ""
         session["format"] = record.get("format")
         session["started_at"] = record.get("started_at")
+        if record.get("kind"):
+            session["kind"] = str(record["kind"])
         label = record.get("session_label")
         if label:
             session["session_label"] = str(label)

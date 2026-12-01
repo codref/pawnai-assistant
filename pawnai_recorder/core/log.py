@@ -70,6 +70,7 @@ class RecordingLogger:
         format: str,
         started_at: Optional[datetime] = None,
         session_label: Optional[str] = None,
+        kind: Optional[str] = None,
     ) -> None:
         """Append a session-start record.
 
@@ -83,8 +84,9 @@ class RecordingLogger:
             format: Audio file format/extension (e.g. ``'flac'``).
             started_at: Session start time.  Defaults to ``datetime.now()``.
             session_label: Name sent to diarization. Several takes can share it.
+            kind: ``ambient`` for sessions the ambient monitor promoted; omitted for manual takes.
         """
-        self._append({
+        record = {
             "type": "session",
             "event": "start",
             "session_id": session_id,
@@ -96,7 +98,10 @@ class RecordingLogger:
             "channels": channels,
             "format": format,
             "started_at": _iso(started_at),
-        })
+        }
+        if kind:
+            record["kind"] = kind
+        self._append(record)
 
     def write_chunk(
         self,

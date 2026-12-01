@@ -21,6 +21,8 @@ from pawn_assistant.configui.assistant import AssistantConfig
 
 ACTIONS = {"start", "stop", "flush", "note", "screenshot"}
 COMBINED_ACTIONS = {"create", "recreate", "remove", "persist", "unpersist"}
+AMBIENT_ACTIONS = {"enable", "disable"}
+CANDIDATE_ACTIONS = {"promote", "discard", "rename"}
 MAX_PAST_SESSIONS = 30
 
 
@@ -73,6 +75,28 @@ def install_recorder_routes(app: FastAPI, config: AssistantConfig, loop: Callabl
         c = client()
         extra = {k: body[k] for k in ("mic", "speaker") if isinstance(body.get(k), str) and body[k]}
         return await call(lambda: c.combined(action, extra))
+
+    @app.get("/api/recorder/ambient")
+    async def ambient_status() -> dict:
+        c = client()
+        return await call(lambda: c.ambient())
+
+    @app.post("/api/recorder/ambient/{action}")
+    async def ambient_act(action: str) -> dict:
+        if action not in AMBIENT_ACTIONS:
+            raise HTTPException(status_code=404)
+        c = client()
+        return await call(lambda: c.ambient(action))
+
+    @app.post("/api/recorder/ambient/candidates/{cid}/{action}")
+    async def candidate_act(cid: str, action: str, body: dict = Body(default={})) -> dict:
+        if action not in CANDIDATE_ACTIONS:
+            raise HTTPException(status_code=404)
+        label = body.get("label")
+        if label is not None and not isinstance(label, str):
+            raise HTTPException(status_code=400, detail="label must be a string")
+        c = client()
+        return await call(lambda: c.ambient(action, cid, (label or "").strip() or None))
 
     @app.post("/api/recorder/{action}")
     async def act(action: str, body: dict = Body(default={})) -> dict:

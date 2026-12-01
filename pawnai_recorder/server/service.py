@@ -83,6 +83,8 @@ class RecorderService:
             return 200, self.combined_status()
         if method == "POST" and route.startswith("/capture/combined/"):
             return 200, self.combined(route[len("/capture/combined/"):], payload)
+        if route == "/ambient" or route.startswith("/ambient/"):
+            return 200, self._ambient(method, route, payload)
         if route == "/config" or route.startswith("/config/"):
             return self._config(method, route, payload)
         if method == "GET" and route.startswith("/sessions/"):
@@ -197,6 +199,60 @@ class RecorderService:
         except RuntimeError as exc:
             raise ApiError(409, str(exc)) from exc
         return {"screenshot": shot.to_payload()}
+
+    # ------------------------------------------------------------ ambient
+
+    def _ambient(self, method: str, route: str, body: dict) -> dict:
+        """``GET /ambient``, ``POST /ambient/{enable|disable}``,
+        ``POST /ambient/candidates/{id}/{promote|discard|rename}`` (body ``{label}``)."""
+        monitor = getattr(self.session, "ambient", None)
+        if monitor is None:
+            raise ApiError(404, "ambient recording is not configured")
+        if method == "GET" and route == "/ambient":
+            return monitor.summary()
+        if method == "POST" and route in ("/ambient/enable", "/ambient/disable"):
+            if route == "/ambient/enable":
+                self._ensure_combined_for(monitor.source)
+                monitor.start()
+            else:
+                monitor.stop()
+            return monitor.summary()
+        parts = route.split("/")
+        # ["", "ambient", "candidates", id, action]
+        if method == "POST" and len(parts) == 5 and parts[2] == "candidates":
+            cid, action = parts[3], parts[4]
+            if not _SESSION_ID.match(cid):
+                raise ApiError(404, "candidate not found")
+            label = body.get("label")
+            if label is not None and not isinstance(label, str):
+                raise ApiError(400, "label must be a string")
+            try:
+                if action == "promote":
+                    cand = monitor.promote(cid, label)
+                elif action == "discard":
+                    cand = monitor.discard(cid)
+                elif action == "rename":
+                    cand = monitor.rename(cid, label or "")
+                else:
+                    raise ApiError(404, "not found")
+            except KeyError as exc:
+                raise ApiError(404, "candidate not found") from exc
+            except ValueError as exc:
+                raise ApiError(409, str(exc)) from exc
+            return {"candidate": cand.public()}
+        raise ApiError(404, "not found")
+
+    def _ensure_combined_for(self, source: str) -> None:
+        from pawnai_recorder.core import pulse_combined
+
+        if not self.combined_cfg.get("ensure_on_start") or not pulse_combined.is_combined(source):
+            return
+        try:
+            pulse_combined.create(
+                self.combined_cfg.get("mic") or None, self.combined_cfg.get("speaker") or None
+            )
+        except pulse_combined.PulseError as exc:
+            raise ApiError(503 if exc.missing else 500, f"combined sink: {exc.message}") from exc
 
     # ------------------------------------------------------------ combined_io sink
 

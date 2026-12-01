@@ -20,13 +20,26 @@ const listening = computed(() => tel.state === "LISTEN" || tel.state === "HOLD")
 <template>
   <div class="orb" :data-state="tel.state" :style="style" role="img" :aria-label="`PAWN ${tel.state}`">
     <svg viewBox="0 0 400 400" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-      <circle class="ring-outer" cx="200" cy="200" r="90" />
-      <circle class="ring-main" cx="200" cy="200" r="72" />
-      <circle v-if="listening" class="ring-listen" cx="200" cy="200" r="72" />
-      <circle v-if="tel.state === 'SPEAK'" class="ring-speak" cx="200" cy="200" r="78" />
+      <defs>
+        <radialGradient id="orb-glow">
+          <stop offset="0" stop-color="currentColor" stop-opacity="0.28" />
+          <stop offset="0.55" stop-color="currentColor" stop-opacity="0.07" />
+          <stop offset="1" stop-color="currentColor" stop-opacity="0" />
+        </radialGradient>
+      </defs>
+      <circle class="halo" cx="200" cy="200" r="190" fill="url(#orb-glow)" />
+      <circle class="deco deco-ticks" cx="200" cy="200" r="168" />
+      <circle class="deco deco-arc" cx="200" cy="200" r="150" />
+      <g class="deco deco-cross">
+        <path d="M200 8v18M200 374v18M8 200h18M374 200h18" />
+      </g>
+      <circle class="ring-outer" cx="200" cy="200" r="100" />
+      <circle class="ring-main" cx="200" cy="200" r="82" />
+      <circle v-if="listening" class="ring-listen" cx="200" cy="200" r="82" />
+      <circle v-if="tel.state === 'SPEAK'" class="ring-speak" cx="200" cy="200" r="88" />
       <slot name="rings" />
-      <circle class="core" cx="200" cy="200" r="30" />
-      <circle v-if="tel.beepSeq" :key="`beep${tel.beepSeq}`" class="cue-beep" cx="200" cy="200" r="72" />
+      <circle class="core" cx="200" cy="200" r="36" />
+      <circle v-if="tel.beepSeq" :key="`beep${tel.beepSeq}`" class="cue-beep" cx="200" cy="200" r="82" />
       <g class="glyph">
         <text x="200" y="200" text-anchor="middle" dominant-baseline="central">♟</text>
       </g>
@@ -40,11 +53,12 @@ const listening = computed(() => tel.state === "LISTEN" || tel.state === "HOLD")
 
 <style scoped>
 .orb {
-  --c: #1a6a78;
+  --c: #1f8497;
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
+  container-type: size; /* the svg is sized from the stage, not from its own aspect */
   color: var(--c);
   pointer-events: none;
 }
@@ -70,10 +84,52 @@ const listening = computed(() => tel.state === "LISTEN" || tel.state === "HOLD")
   --c: var(--fault);
 }
 
+/* Largest centred square that fits the stage (~92%), so resizing scales the orb around the middle. */
 svg {
-  width: 100%;
-  height: 100%;
+  width: min(92cqw, 92cqh);
+  height: min(92cqw, 92cqh);
   overflow: visible;
+}
+
+.halo {
+  fill-opacity: 1;
+  stroke: none;
+  opacity: calc(0.45 + 0.4 * var(--stir) + 0.3 * var(--level));
+  transition: opacity 160ms linear;
+}
+
+.deco {
+  fill: none;
+  stroke: currentColor;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.deco-ticks {
+  stroke-width: 6;
+  stroke-dasharray: 1.2 10.5;
+  opacity: 0.28;
+}
+.deco-arc {
+  stroke-width: 1.5;
+  stroke-dasharray: 90 60 20 60 140 573;
+  opacity: 0.35;
+}
+.deco-cross path {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  opacity: 0.35;
+}
+/* Idle stays static; any other state slowly sweeps the arc ring. */
+.orb:not([data-state="IDLE"]) .deco-arc {
+  animation: spin 24s linear infinite;
+}
+.orb[data-state="THINK"] .deco-arc,
+.orb[data-state="BUSY"] .deco-arc {
+  animation-duration: 6s;
+}
+.orb[data-state="THINK"] .deco-ticks,
+.orb[data-state="BUSY"] .deco-ticks {
+  animation: spin 40s linear reverse infinite;
 }
 
 circle,

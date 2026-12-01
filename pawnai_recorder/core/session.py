@@ -388,6 +388,7 @@ class RecordingSession:
         self._shot_thread: Optional[threading.Thread] = None
         self._last_error: Optional[str] = None
         self._listeners: list = []
+        self.ambient = None  # AmbientMonitor, when ``recorder.ambient`` is on
         self.request_quit: Optional[Callable[[], None]] = None
         # PortAudio is opened and closed on one owner thread: the main thread for
         # the CLI, a dedicated thread when PAWN hosts the recorder in-process
@@ -468,6 +469,7 @@ class RecordingSession:
             "chunk_started_at": _iso(self._chunk_wall_start) if self.is_recording else None,
             "chunk_elapsed_sec": self._chunk_elapsed() if self.is_recording else 0.0,
             "pending_uploads": sum(1 for c in chunks if c.get("status") == "saving"),
+            "ambient": self.ambient.summary() if self.ambient is not None else None,
         }
 
     def _chunk_elapsed(self) -> float:

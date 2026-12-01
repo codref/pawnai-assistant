@@ -2,6 +2,7 @@
 // drives the REC chip, the orb's recording ring, the session window and log lines.
 import { defineStore } from "pinia";
 import { computed, markRaw, ref, shallowRef } from "vue";
+import type { AmbientCandidate } from "@/api/settings";
 
 export interface RecChunk {
   index: number;
@@ -24,6 +25,17 @@ export interface RecStatus {
   screenshots_enabled?: boolean;
   last_error?: string | null;
   received_at_ms?: number;
+  /** Always-on listening (null = not configured). */
+  ambient?: AmbientStatus | null;
+}
+
+export interface AmbientStatus {
+  enabled: boolean;
+  paused?: string | null; // "manual" | "assistant"
+  error?: string | null;
+  checker: boolean;
+  current: AmbientCandidate | null;
+  kept: AmbientCandidate[];
 }
 
 /** Waveform envelope kept for the HUD: linear 0..1 peaks, PEAKS_PER_SEC of them per second. */
@@ -44,6 +56,7 @@ export const useRecorder = defineStore("recorder", () => {
 
   const recording = computed(() => status.value.recording);
   const online = computed(() => status.value.reachable);
+  const ambient = computed(() => status.value.ambient ?? null);
 
   function setStatus(s: RecStatus) {
     if (s.recording && !status.value.recording) peaks.length = 0; // new take: fresh trace
@@ -87,6 +100,7 @@ export const useRecorder = defineStore("recorder", () => {
     busy,
     recording,
     online,
+    ambient,
     setStatus,
     pushLevel,
     elapsedAt,

@@ -30,6 +30,12 @@ watch(
 onBeforeUnmount(() => stopTick?.());
 
 const clock = computed(() => fmtClock(rec.elapsedAt(now.value)));
+// Ambient: "listening" (outline) while idle; "capturing" (amber pulse) while a conversation is open.
+const amb = computed(() => {
+  const a = rec.ambient;
+  if (!a?.enabled || rec.recording || a.paused) return "";
+  return a.current && a.current.state !== "discarded" ? "capturing" : "listening";
+});
 const chunk = computed(() => {
   const list = rec.status.chunks ?? [];
   return String(list.length + 1).padStart(2, "0");
@@ -68,7 +74,10 @@ async function toggle(ev: MouseEvent) {
   >
     <template v-if="!rec.online">REC ⨯</template>
     <template v-else-if="rec.recording"><i class="dot" aria-hidden="true" />REC {{ clock }} · ch {{ chunk }}</template>
-    <template v-else><i class="dot idle" aria-hidden="true" />REC</template>
+    <template v-else>
+      <i class="dot idle" aria-hidden="true" />REC
+      <span v-if="amb" class="amb" :class="amb" :title="amb === 'capturing' ? 'Ambient: capturing a conversation' : 'Ambient: listening'">AMB</span>
+    </template>
     <q-menu
       v-if="!quick"
       v-model="menu"
@@ -120,6 +129,28 @@ async function toggle(ev: MouseEvent) {
   background: var(--rec);
   box-shadow: 0 0 8px var(--rec);
   animation: blink 1s steps(2, jump-none) infinite;
+}
+.amb {
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  padding: 0 0.3rem;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.amb.capturing {
+  color: var(--amber);
+  border-color: var(--amber);
+  animation: amb-pulse 2s ease-in-out infinite;
+}
+@keyframes amb-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .amb.capturing {
+    animation: none;
+  }
 }
 .dot.idle {
   animation: none;

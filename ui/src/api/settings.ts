@@ -132,7 +132,25 @@ export interface RecStartOptions {
   defaults: { sink?: string | null; device_id?: number | null };
 }
 
+export interface AmbientCandidate {
+  id: string;
+  state: string; // listening | checking | promoted | rejected | undecided | discarded | published | failed
+  label: string;
+  title: string;
+  reason: string;
+  started_at?: string | null;
+  closed: boolean;
+  speech_s: number;
+  duration_s: number;
+  error?: string | null;
+}
+
+export type CandidateAction = "promote" | "discard" | "rename";
+
 export const recorderApi = {
+  ambient: (on: boolean) => api("POST", `/api/recorder/ambient/${on ? "enable" : "disable"}`, {}),
+  candidate: (id: string, action: CandidateAction, label?: string) =>
+    api("POST", `/api/recorder/ambient/candidates/${encodeURIComponent(id)}/${action}`, label ? { label } : {}),
   act: (action: "start" | "stop" | "flush" | "screenshot") => api("POST", `/api/recorder/${action}`, {}),
   start: (body: RecStartBody = {}) => api("POST", "/api/recorder/start", { label: null, ...body }),
   options: () => api<RecStartOptions>("GET", "/api/recorder/options"),
