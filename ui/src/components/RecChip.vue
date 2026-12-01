@@ -10,10 +10,12 @@ import { errorText } from "@/api/http";
 import { onSecond } from "@/lib/ticker";
 import { fmtClock, useRecorder } from "@/stores/recorder";
 import { useLog } from "@/stores/log";
+import { useHudUi } from "@/stores/ui";
 
 const props = defineProps<{ quick?: boolean }>();
 const rec = useRecorder();
 const log = useLog();
+const hud = useHudUi();
 const menu = ref(false);
 const now = ref(Date.now());
 let stopTick: (() => void) | null = null;
@@ -40,6 +42,13 @@ const chunk = computed(() => {
   const list = rec.status.chunks ?? [];
   return String(list.length + 1).padStart(2, "0");
 });
+
+// The AMB tag opens the ambient window (the HUD only: the pill has no window layer).
+function onAmb(ev: MouseEvent) {
+  if (props.quick) return;
+  ev.stopPropagation();
+  hud.toggleAmbient();
+}
 
 async function toggle(ev: MouseEvent) {
   if (rec.busy) return;
@@ -76,7 +85,13 @@ async function toggle(ev: MouseEvent) {
     <template v-else-if="rec.recording"><i class="dot" aria-hidden="true" />REC {{ clock }} · ch {{ chunk }}</template>
     <template v-else>
       <i class="dot idle" aria-hidden="true" />REC
-      <span v-if="amb" class="amb" :class="amb" :title="amb === 'capturing' ? 'Ambient: capturing a conversation' : 'Ambient: listening'">AMB</span>
+      <span
+        v-if="amb"
+        class="amb"
+        :class="amb"
+        :title="(amb === 'capturing' ? 'Ambient: capturing a conversation' : 'Ambient: listening') + (quick ? '' : ' — click for the ambient window')"
+        @click="onAmb"
+      >AMB</span>
     </template>
     <q-menu
       v-if="!quick"

@@ -27,14 +27,25 @@ def start_body(label: Optional[str], sink: Optional[str], device_id: Optional[in
     return body
 
 
-def ambient_request(action: Optional[str], cid: Optional[str], label: Optional[str]) -> tuple:
+def ambient_request(
+    action: Optional[str], cid: Optional[str], label: Optional[str], source: Optional[str] = None
+) -> tuple:
     """``(method, path, body)`` for the ambient routes.
 
-    No action = status; ``enable`` / ``disable``; with *cid*: ``promote`` /
+    No action = status; ``enable`` / ``disable``; ``cut`` (optional ``label``);
+    ``sources`` (list); ``source`` (switch to *source*); with *cid*: ``promote`` /
     ``discard`` / ``rename`` (``label`` for promote and rename).
     """
     if action is None:
         return "GET", "/ambient", None
+    if action == "sources":
+        return "GET", "/ambient/sources", None
+    if action == "source":
+        return "POST", "/ambient/source", {"source": source or ""}
+    if action in ("meter_on", "meter_off"):
+        return "POST", "/ambient/meter", {"on": action == "meter_on"}
+    if action == "cut":
+        return "POST", "/ambient/cut", {"label": label} if label else {}
     if cid is None:
         return "POST", f"/ambient/{action}", {}
     body = {"label": label} if label else {}
@@ -116,8 +127,14 @@ class RecorderClient:
             return self.call("GET", "/capture/combined")
         return self.call("POST", f"/capture/combined/{action}", body or {}, timeout=30)
 
-    def ambient(self, action: Optional[str] = None, cid: Optional[str] = None, label: Optional[str] = None) -> dict:
-        method, path, body = ambient_request(action, cid, label)
+    def ambient(
+        self,
+        action: Optional[str] = None,
+        cid: Optional[str] = None,
+        label: Optional[str] = None,
+        source: Optional[str] = None,
+    ) -> dict:
+        method, path, body = ambient_request(action, cid, label, source)
         return self.call(method, path, body, timeout=30)
 
     # ------------------------------------------------------------------ events

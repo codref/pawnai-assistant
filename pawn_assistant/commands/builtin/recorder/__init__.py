@@ -29,7 +29,6 @@ from .relay import RecorderRelay
 logger = logging.getLogger(__name__)
 
 WINDOW_LINGER_S = 6.0
-AMBIENT_LINGER_S = 45.0  # promote toast: time to rename / discard before it folds away
 _NOTE_RE = re.compile(
     r"^(?:aggiungi (?:una )?nota|prendi nota|annota|segna|nota|add (?:a )?note|take (?:a )?note|note)"
     r"(?: che| di| che dice)?[ :]+(?P<text>.+)$"
@@ -91,7 +90,6 @@ class RecorderCommand(Command):
         self.relay: Optional[RecorderRelay] = None
         self.enabled = True
         self._closer: Optional[threading.Timer] = None
-        self._ambient_closer: Optional[threading.Timer] = None
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -166,63 +164,12 @@ class RecorderCommand(Command):
         model = str(getattr(getattr(ambient, "s", None), "check_model", "") or "")
         return AmbientChecker(asr=ctx.asr, remote=ctx.remote, llm=ctx.llm, model=model)(audio, sample_rate)
 
-    def _on_ambient(self, status: dict[str, Any], events: list[dict[str, Any]]) -> None:
-        """Promote toast: an ``ambient`` window to rename / discard the new session."""
-        ctx = self.ctx
-        if ctx is None:
-            return
-        wid = self.widget_id("ambient")
-        amb = status.get("ambient") or {}
-        promoted = [e for e in events if e["name"] == "ambient_promoted"]
-        if promoted:
-            focus = promoted[-1]
-            data = {**amb, "focus": focus}
-            if ctx.ui.is_open(wid):
-                ctx.ui.update(wid, data)
-            else:
-                ctx.ui.open(wid, "ambient", command=self.name, title="AMBIENT", anchor="bl", data=data)
-            self._fold_ambient_later(wid)
-        elif ctx.ui.is_open(wid) and any(e["name"].startswith("ambient_") for e in events):
-            ctx.ui.update(wid, {**amb, "focus": self._focus_of(amb, events)})
-
-    @staticmethod
-    def _focus_of(amb: dict[str, Any], events: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
-        for e in reversed(events):
-            if e["name"].startswith("ambient_"):
-                return {k: v for k, v in e.items() if k != "name"}
-        return amb.get("current")
-
-    def _fold_ambient_later(self, wid: str) -> None:
-        if self._ambient_closer is not None:
-            self._ambient_closer.cancel()
-        if self.ctx is None:
-            return
-        self._ambient_closer = threading.Timer(AMBIENT_LINGER_S, self.ctx.ui.close, args=(wid,))
-        self._ambient_closer.daemon = True
-        self._ambient_closer.start()
-
-    def _ambient_action(self, action: str, data: dict[str, Any]) -> None:
-        if action == "ambient_toggle":
-            self.client.ambient("enable" if data.get("on") else "disable")
-            return
-        cid = str(data.get("id") or "")
-        if not cid:
-            return
-        if self._ambient_closer is not None:  # the user is on it: keep the window
-            self._ambient_closer.cancel()
-            self._ambient_closer = None
-        verb = action[len("ambient_"):]
-        if verb in ("promote", "discard", "rename"):
-            label = str(data.get("label") or "").strip() or None
-            self.client.ambient(verb, cid, label)
-
     # ------------------------------------------------------------------ HUD window
 
     def _on_change(self, status: dict[str, Any], events: list[dict[str, Any]]) -> None:
         ctx = self.ctx
         if ctx is None:
             return
-        self._on_ambient(status, events)
         wid = self.widget_id("session")
         names = {e["name"] for e in events}
         if status.get("recording"):
@@ -242,9 +189,7 @@ class RecorderCommand(Command):
 
     def on_ui_action(self, widget_id: str, action: str, data: dict[str, Any]) -> None:
         try:
-            if action.startswith("ambient_"):
-                self._ambient_action(action, data)
-            elif action == "stop":
+            if action == "stop":
                 self.client.stop()
             elif action == "flush":
                 self.client.flush()
@@ -482,3 +427,25 @@ class RecorderCommand(Command):
                 return ctx.t("È già stata inviata, non posso più scartarla.", "It was already sent; I can't discard it.")
             return self._fail(exc, ctx)
         return ctx.t("Conversazione scartata.", "Conversation discarded.")
+
+    @intent(
+        "recording.ambient_cut",
+        "the user wants the conversation being recorded automatically to be closed now, kept and sent",
+        examples=(
+            "chiudi e invia questa conversazione",
+            "taglia qui la registrazione ambientale",
+            "salva questa conversazione e ricomincia",
+            "cut and send this conversation",
+        ),
+    )
+    def ambient_cut(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        try:
+            res = self.client.ambient("cut")
+        except RecorderError as exc:
+            if exc.status == 404:
+                return ctx.t("L'ascolto ambientale non è configurato.", "Ambient recording is not configured.")
+            return self._fail(exc, ctx)
+        cand = res.get("candidate")
+        if not cand:
+            return ctx.t("Non c'è nessuna conversazione in corso.", "There's no conversation in progress.")
+        return ctx.t(f"Chiusa e inviata come {cand.get('label')}.", f"Closed and sent as {cand.get('label')}.")

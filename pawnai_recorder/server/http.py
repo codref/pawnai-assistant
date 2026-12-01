@@ -45,7 +45,8 @@ def parse_bind(bind: str) -> Tuple[str, int]:
 def iter_events(
     session: object, stop: threading.Event, keepalive_s: float = KEEPALIVE_S
 ) -> Iterator[Tuple[Optional[str], dict]]:
-    """``("snapshot", …)`` on every session change, ``("level", …)`` while recording.
+    """``("snapshot", …)`` on every session change, ``("level", …)`` while recording,
+    ``("ambient_level", …)`` while ambient listens with its meter on.
 
     ``(None, {})`` is a keepalive after *keepalive_s* of silence. Ends when *stop*
     is set or the consumer closes the generator. Shared by ``GET /events`` and the
@@ -61,6 +62,7 @@ def iter_events(
     last_write = time.monotonic()
     next_level = 0.0
     cursor = -1  # first level after subscribing sends the buffered envelope
+    amb_cursor = -1
     try:
         while not stop.is_set():
             fired = changed.wait(timeout=0.1)
@@ -80,11 +82,22 @@ def iter_events(
                     level["peaks"] = peaks[-4 * 20:]  # at most the last few seconds
                 yield "level", level
                 last_write = now
+            elif _ambient_metering(session) and now >= next_level:
+                next_level = now + LEVEL_INTERVAL_S
+                amb = session.ambient
+                amb_cursor, peaks = amb.level_trace.since(amb_cursor)
+                yield "ambient_level", {"db": round(float(amb.level_db), 1), "peaks": peaks[-4 * 20:]}
+                last_write = now
             elif now - last_write >= keepalive_s:
                 yield None, {}
                 last_write = now
     finally:
         session.unsubscribe(on_change)
+
+
+def _ambient_metering(session: object) -> bool:
+    amb = getattr(session, "ambient", None)
+    return bool(amb is not None and getattr(amb, "meter", False) and getattr(amb, "enabled", False))
 
 
 class RecorderHTTPServer(ThreadingHTTPServer):

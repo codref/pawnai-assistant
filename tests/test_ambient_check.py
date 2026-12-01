@@ -125,6 +125,10 @@ def test_relay_ambient_events_and_status():
     assert [e["name"] for e in diff_events(s2, s3)] == ["ambient_published"]
     st = ambient_of(_snap([{**a, "state": "rejected", "closed": True}]))
     assert st["enabled"] and [c["id"] for c in st["kept"]] == ["c1"]
+    st = ambient_of({"ambient": {"enabled": True, "source": "alsa_input.mic", "current": {
+        **a, "state": "promoted", "closed": True, "closed_at": "2026-12-01T10:00:00+01:00", "close_reason": "cut"}}})
+    assert st["source"] == "alsa_input.mic"
+    assert st["current"]["close_reason"] == "cut" and st["current"]["closed_at"].startswith("2026-12-01")
     assert ambient_of({"recording": False}) is None
 
 

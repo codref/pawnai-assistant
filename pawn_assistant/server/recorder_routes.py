@@ -21,7 +21,7 @@ from pawn_assistant.configui.assistant import AssistantConfig
 
 ACTIONS = {"start", "stop", "flush", "note", "screenshot"}
 COMBINED_ACTIONS = {"create", "recreate", "remove", "persist", "unpersist"}
-AMBIENT_ACTIONS = {"enable", "disable"}
+AMBIENT_ACTIONS = {"enable", "disable", "cut", "source", "meter"}
 CANDIDATE_ACTIONS = {"promote", "discard", "rename"}
 MAX_PAST_SESSIONS = 30
 
@@ -81,11 +81,31 @@ def install_recorder_routes(app: FastAPI, config: AssistantConfig, loop: Callabl
         c = client()
         return await call(lambda: c.ambient())
 
+    @app.get("/api/recorder/ambient/sources")
+    async def ambient_sources() -> dict:
+        c = client()
+        return await call(lambda: c.ambient("sources"))
+
     @app.post("/api/recorder/ambient/{action}")
-    async def ambient_act(action: str) -> dict:
+    async def ambient_act(action: str, body: dict = Body(default={})) -> dict:
         if action not in AMBIENT_ACTIONS:
             raise HTTPException(status_code=404)
         c = client()
+        if action == "cut":
+            label = body.get("label")
+            if label is not None and not isinstance(label, str):
+                raise HTTPException(status_code=400, detail="label must be a string")
+            return await call(lambda: c.ambient("cut", label=(label or "").strip() or None))
+        if action == "meter":
+            on = body.get("on")
+            if not isinstance(on, bool):
+                raise HTTPException(status_code=400, detail="on must be a boolean")
+            return await call(lambda: c.ambient("meter_on" if on else "meter_off"))
+        if action == "source":
+            source = body.get("source")
+            if not isinstance(source, str) or not source.strip():
+                raise HTTPException(status_code=400, detail="source is required")
+            return await call(lambda: c.ambient("source", source=source.strip()))
         return await call(lambda: c.ambient(action))
 
     @app.post("/api/recorder/ambient/candidates/{cid}/{action}")

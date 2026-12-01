@@ -300,8 +300,14 @@ class LocalRecorderClient:
     def screenshot(self) -> dict:
         return self.call("POST", "/sessions/screenshot", {})
 
-    def ambient(self, action: Optional[str] = None, cid: Optional[str] = None, label: Optional[str] = None) -> dict:
-        return self.call(*ambient_request(action, cid, label))
+    def ambient(
+        self,
+        action: Optional[str] = None,
+        cid: Optional[str] = None,
+        label: Optional[str] = None,
+        source: Optional[str] = None,
+    ) -> dict:
+        return self.call(*ambient_request(action, cid, label, source))
 
     def events(self, timeout: float = 30.0) -> Iterator[tuple[str, dict]]:
         """Snapshots and levels straight from the session; ends when the host reloads or stops.

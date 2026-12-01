@@ -58,7 +58,9 @@ def _pactl(*args: str) -> str:
     if shutil.which("pactl") is None:
         raise PulseError("pactl not found (install pulseaudio-utils / pipewire-pulse)", missing=True)
     try:
-        proc = subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=_TIMEOUT_S)
+        # Parsed output: keep pactl's labels in English whatever the user's locale.
+        env = {**os.environ, "LC_ALL": "C"}
+        proc = subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=_TIMEOUT_S, env=env)
     except subprocess.TimeoutExpired as exc:
         raise PulseError(f"pactl {' '.join(args)} timed out") from exc
     if proc.returncode != 0:
@@ -117,6 +119,45 @@ def _loopback_source(args: str) -> str:
 
 def _role(args: str) -> str:
     return "speaker" if _loopback_source(args).endswith((".monitor", DEFAULT_MONITOR)) else "mic"
+
+
+def _descriptions(kind: str) -> dict[str, str]:
+    """``name -> Description`` from ``pactl list <kind>`` (best effort)."""
+    out: dict[str, str] = {}
+    name = ""
+    try:
+        text = _pactl("list", kind)
+    except PulseError:
+        return out
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("Name:"):
+            name = line.split(":", 1)[1].strip()
+        elif line.startswith("Description:") and name:
+            out[name] = line.split(":", 1)[1].strip()
+    return out
+
+
+def list_sources() -> list[dict]:
+    """Capture sources for ``parec``: ``{name, description, kind, default}``.
+
+    ``kind`` is ``monitor`` (what a sink plays: calls, media) or ``mic``.
+    ``combined_io.monitor`` is always offered (enabling ambient on it creates the bus).
+    Raises :class:`PulseError` when pactl is missing or fails.
+    """
+    names = _sources()
+    desc = _descriptions("sources")
+    default = _default("source")
+    out = []
+    for name in names:
+        kind = "monitor" if name.endswith(".monitor") else "mic"
+        label = desc.get(name) or name
+        if name == MONITOR:
+            label = "Mic + speaker (combined)"
+        out.append({"name": name, "description": label, "kind": kind, "default": name == default})
+    if MONITOR not in names:
+        out.append({"name": MONITOR, "description": "Mic + speaker (combined)", "kind": "monitor", "default": False})
+    return out
 
 
 # ---------------------------------------------------------------- detection

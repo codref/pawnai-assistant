@@ -44,6 +44,7 @@ import numpy as np
 from loguru import logger
 
 from .jobs import CHAIN_AGENT_OFF, build_transcribe_diarize_payload
+from .processing import WAVE_BINS_PER_SEC, LevelTrace
 
 RATE = 16_000
 FRAME = 640  # 40 ms @ 16 kHz (Silero frame)
@@ -345,6 +346,13 @@ class AmbientMonitor:
         self._proc: Optional[subprocess.Popen] = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self._restart = threading.Event()  # set_source(): reopen parec on the new source
+        # Input meter for the HUD's ambient window: off unless a viewer asks (set_meter).
+        self.meter = False
+        self.level_trace = LevelTrace()
+        self.level_db = 0.0  # last bin's peak on the recorder's 0..120 scale (dBFS + 120)
+        self._meter_buf: List[np.ndarray] = []
+        self._meter_n = 0
         self._last_purge = 0.0
         self._load()
 
@@ -385,12 +393,37 @@ class AmbientMonitor:
             return {
                 "enabled": self.enabled,
                 "source": self.source,
+                "meter": self.meter,
                 "paused": self.paused_reason,
                 "error": self.error,
                 "checker": self.checker is not None,
                 "current": cur,
                 "candidates": [c.public() for c in recent[:20]],
             }
+
+    def set_meter(self, on: bool) -> None:
+        """Compute the input waveform for the HUD (cheap, but only while someone looks)."""
+        self.meter = bool(on)
+        if not self.meter:
+            self._meter_buf, self._meter_n = [], 0
+        self._notify()
+
+    def _meter_frame(self, frame: np.ndarray) -> None:
+        """Fold 40 ms frames into WAVE_BINS_PER_SEC peak bins on :attr:`level_trace`."""
+        self._meter_buf.append(frame)
+        self._meter_n += len(frame)
+        per_bin = RATE // WAVE_BINS_PER_SEC
+        if self._meter_n < per_bin:
+            return
+        audio = np.concatenate(self._meter_buf)
+        full = (len(audio) // per_bin) * per_bin
+        mags = np.abs(audio[:full].astype(np.int32)).reshape(-1, per_bin).max(axis=1)
+        peaks = [round(float(m) / 32768.0, 3) for m in mags]
+        rest = audio[full:]
+        self._meter_buf, self._meter_n = ([rest], len(rest)) if len(rest) else ([], 0)
+        self.level_trace.push(peaks)
+        top = max(peaks[-1], 1e-6)
+        self.level_db = max(0.0, 20.0 * float(np.log10(top)) + 120.0)
 
     def get(self, cid: str) -> Optional[Candidate]:
         with self._lock:
@@ -449,6 +482,50 @@ class AmbientMonitor:
         self._notify()
         return cand
 
+    def cut(self, label: Optional[str] = None, reason: str = "cut") -> Optional[Candidate]:
+        """Close the open conversation now, keep it and upload it.
+
+        Listening resumes from scratch: the next conversation opens on speech and
+        goes through the coherence check as usual. Returns None when nothing is open.
+        """
+        with self._lock:
+            cand = self.current
+            if cand is None:
+                return None
+            if cand.state != DISCARDED:
+                if label:
+                    cand.label = clean_label(label)
+                if not cand.label:
+                    cand.label = proposed_label(self.s.name_prefix, _parse_iso(cand.started_at), cand.title)
+                cand.state = PROMOTED
+                cand.error = None
+            events = self.seg.close(reason)
+            if events:
+                self._handle(events)
+            else:  # segmenter already idle: close the candidate directly
+                self._close(reason)
+            self.seg.reset()
+        self._notify()
+        return cand
+
+    def set_source(self, source: str) -> None:
+        """Listen on another PulseAudio source. The open conversation is cut and kept."""
+        source = (source or "").strip()
+        if not source or source == self.source:
+            return
+        self.cut(reason="source")
+        with self._lock:
+            self.source = source
+            self.error = None
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            self._restart.set()
+            proc = self._proc
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+        logger.info(f"ambient: source → {source}")
+        self._notify()
+
     # ------------------------------------------------------------------ audio loop
 
     def _run(self) -> None:
@@ -457,8 +534,10 @@ class AmbientMonitor:
         delay = 1.0
         while not self._stop.is_set():
             try:
-                self._read_loop(vad)
+                restarting = self._read_loop(vad)
                 delay = 1.0
+                if restarting:
+                    continue  # set_source(): reopen at once on the new device
             except FileNotFoundError:
                 self.error = "parec not found — install pulseaudio-utils"
                 logger.error(f"ambient: {self.error}")
@@ -473,7 +552,9 @@ class AmbientMonitor:
                 break
             delay = min(30.0, delay * 2)
 
-    def _read_loop(self, vad: VadFn) -> None:
+    def _read_loop(self, vad: VadFn) -> bool:
+        """Read frames until parec ends. True when it was stopped to switch source."""
+        self._restart.clear()
         cmd = [
             "parec", f"--device={self.source}", "--format=s16le",
             f"--rate={RATE}", "--channels=1", "--latency-msec=80",
@@ -491,9 +572,13 @@ class AmbientMonitor:
                 data = stdout.read(nbytes)
                 if not data or len(data) < nbytes:
                     if self._stop.is_set():
-                        return
+                        return False
+                    if self._restart.is_set():
+                        return True
                     raise RuntimeError(f"parec ended on {self.source}")
                 frame = np.frombuffer(data, dtype=np.int16).copy()
+                if self.meter:
+                    self._meter_frame(frame)
                 self.process_frame(frame, vad)
                 self._maybe_purge()
         finally:
