@@ -25,7 +25,16 @@ onBeforeUnmount(() => stop?.());
 
 const progress = computed(() => rec.chunkProgressAt(now.value));
 const level = computed(() => Math.max(0, Math.min(1, (rec.levelDb + 60) / 50)));
-const chunks = computed(() => (rec.status.chunks ?? []).slice(-SEGMENTS + 1));
+// The ring is a clock: chunk n sits in slot n % SEGMENTS, so once a lap is full the
+// open chunk wraps to the top and sweeps over the previous lap (shown dimmed).
+const total = computed(() => (rec.status.chunks ?? []).length);
+const openSlot = computed(() => total.value % SEGMENTS);
+const lapStart = computed(() => total.value - openSlot.value);
+const chunks = computed(() => {
+  const all = rec.status.chunks ?? [];
+  const first = Math.max(0, all.length - SEGMENTS + 1);
+  return all.slice(first).map((c, i) => ({ ...c, slot: (first + i) % SEGMENTS, old: first + i < lapStart.value }));
+});
 const seg = C / SEGMENTS;
 
 function colour(status: string) {
@@ -42,16 +51,16 @@ function colour(status: string) {
     <circle class="guide" cx="200" cy="200" :r="R" :stroke-dasharray="`${seg - 3} 3`" />
     <!-- closed chunks of this take, then the open one filling -->
     <circle
-      v-for="(c, i) in chunks"
+      v-for="c in chunks"
       :key="c.index"
       class="chunk"
       cx="200"
       cy="200"
       :r="R"
       :stroke="colour(c.status)"
-      :class="{ failed: c.status === 'upload_failed' }"
+      :class="{ failed: c.status === 'upload_failed', old: c.old }"
       :stroke-dasharray="`${seg - 3} ${C}`"
-      :stroke-dashoffset="-i * seg"
+      :stroke-dashoffset="-c.slot * seg"
     />
     <circle
       class="open"
@@ -59,7 +68,7 @@ function colour(status: string) {
       cy="200"
       :r="R"
       :stroke-dasharray="`${Math.max(0.5, (seg - 3) * progress)} ${C}`"
-      :stroke-dashoffset="-chunks.length * seg"
+      :stroke-dashoffset="-openSlot * seg"
     />
     <circle class="level" cx="200" cy="200" :r="R - 8" :style="{ transform: `scale(${0.96 + 0.05 * level})`, opacity: 0.15 + 0.5 * level }" />
     <g class="badge">
@@ -103,6 +112,10 @@ function colour(status: string) {
   stroke-width: 2;
   opacity: 1;
   transform: rotate(-90deg) scale(1.06);
+}
+/* Previous lap, about to be swept over by the open chunk. */
+.chunk.old {
+  opacity: 0.3;
 }
 .open {
   stroke: var(--rec);

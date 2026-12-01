@@ -35,6 +35,30 @@ def _is_prompt_echo(text: str, prompt: str) -> bool:
     return " ".join(words) in " ".join(re.sub(r"[^\w\s]", " ", prompt.lower()).split())
 
 
+_HALLUCINATIONS = frozenset(
+    {
+        "sottotitoli creati dalla comunità amara",
+        "sottotitoli e review a cura di qtss",
+        "thanks for watching",
+        "thank you",
+        "thank you for watching",
+        "sottotitoli a cura di qtss",
+    }
+)
+
+
+def clean_transcript(text: str, initial_prompt: str = "") -> str:
+    """Drop Whisper prompt echoes and stock hallucinations (local or remote decode)."""
+    text = (text or "").strip()
+    # On silence/noise Whisper may parrot the prompt back.
+    if initial_prompt and _is_prompt_echo(text, initial_prompt):
+        return ""
+    # Drop Whisper hallucinations that appear on short/noisy tails.
+    if text.lower() in _HALLUCINATIONS:
+        return ""
+    return text
+
+
 class WhisperASR:
     """Lazy faster-whisper wrapper."""
 
@@ -121,20 +145,9 @@ class WhisperASR:
                 condition_on_previous_text=False,
                 without_timestamps=True,
             )
-            text = " ".join(seg.text.strip() for seg in segments).strip()
-            # On silence/noise Whisper may parrot the prompt back.
-            if self.initial_prompt and _is_prompt_echo(text, self.initial_prompt):
-                text = ""
-            # Drop Whisper hallucinations that appear on short/noisy tails.
-            if text.lower() in {
-                "sottotitoli creati dalla comunità amara",
-                "sottotitoli e review a cura di qtss",
-                "thanks for watching",
-                "thank you",
-                "thank you for watching",
-                "sottotitoli a cura di qtss",
-            }:
-                text = ""
+            text = clean_transcript(
+                " ".join(seg.text.strip() for seg in segments), self.initial_prompt
+            )
             self._last_used = time.monotonic()
         infer_ms = (time.perf_counter() - t0) * 1000.0
         self._schedule_unload()

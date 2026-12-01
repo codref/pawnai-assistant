@@ -33,7 +33,11 @@ meeting, or any desktop audio session in one recording.
 |--------|------|
 | `module-null-sink` | Virtual mixing bus (`combined_io`) |
 | `module-loopback` (×2) | Routes mic and speaker monitor into the bus |
-| `module-suspend-on-idle` `timeout=0` | Prevents sinks from suspending |
+| `module-suspend-on-idle` `timeout=0` | Prevents sinks from suspending (PulseAudio only) |
+
+The loopbacks are not tied to a device: they follow the **default** microphone
+and the **default** speaker.  Plugging or unplugging a headset moves them to the
+new default automatically — no need to remove and re-apply.
 
 ---
 
@@ -94,31 +98,42 @@ pactl load-module module-null-sink \
 > `device.class=abstract` prevents browsers from auto-selecting
 > `combined_io.monitor` as a microphone input.
 
-### Step 2 — Route the speaker monitor into the bus
+### Step 2 — Route the default speaker's monitor into the bus
 
 ```bash
+# PipeWire (pipewire-pulse): follows the default sink as it changes
 pactl load-module module-loopback \
-    source=alsa_output.pci-0000_00_1f.3.analog-stereo.monitor \
-    sink=combined_io \
-    latency_msec=20
-```
+    sink=combined_io latency_msec=20 sink_dont_move=true \
+    source_output_properties=stream.capture.sink=true
 
-### Step 3 — Route the microphone into the bus
-
-```bash
+# PulseAudio: @DEFAULT_MONITOR@ is resolved once, when the module loads
 pactl load-module module-loopback \
-    source=alsa_input.pci-0000_00_1f.3.analog-stereo \
-    sink=combined_io \
-    latency_msec=20
+    source=@DEFAULT_MONITOR@ sink=combined_io latency_msec=20 sink_dont_move=true
 ```
 
-### Step 4 — Pin the default source to the real microphone
+### Step 3 — Route the default microphone into the bus
 
 ```bash
-pactl set-default-source alsa_input.pci-0000_00_1f.3.analog-stereo
+# No source= : the loopback follows the default source
+pactl load-module module-loopback sink=combined_io latency_msec=20 sink_dont_move=true
 ```
 
-### Step 5 — Disable auto-suspend
+`sink_dont_move=true` drops the loopback if `combined_io` goes away instead of
+moving it to your speakers (the mic would echo into the room).  To pin a
+specific device instead, pass `source=<name>` (or `source=<sink>.monitor`).
+
+### Step 4 — Unmute the bus
+
+WirePlumber may restore a saved muted / 0% state for `combined_io`:
+
+```bash
+pactl set-sink-mute combined_io 0
+pactl set-sink-volume combined_io 100%
+```
+
+### Step 5 — Disable auto-suspend (PulseAudio only)
+
+pipewire-pulse has no `module-suspend-on-idle`; the loopbacks keep nodes awake.
 
 ```bash
 # Unload the default suspend module first
@@ -129,13 +144,25 @@ pactl load-module module-suspend-on-idle timeout=0
 
 ### Step 6 — Make it permanent
 
-Add these lines to `~/.config/pulse/default.pa`:
+**PipeWire** ignores `default.pa`; pipewire-pulse runs `pulse.cmd` entries from
+`~/.config/pipewire/pipewire-pulse.conf.d/pawnai-combined-io.conf` at login:
+
+```
+pulse.cmd = [
+    { cmd = "load-module" args = "module-null-sink sink_name=combined_io sink_properties=device.description=Combined_Mic_and_Speaker" flags = [ "nofail" ] }
+    { cmd = "load-module" args = "module-loopback sink=combined_io latency_msec=20 sink_dont_move=true source_output_properties=stream.capture.sink=true" flags = [ "nofail" ] }
+    { cmd = "load-module" args = "module-loopback sink=combined_io latency_msec=20 sink_dont_move=true" flags = [ "nofail" ] }
+]
+```
+
+Apply with `systemctl --user restart pipewire-pulse` (or log out and in).
+
+**PulseAudio**: add these lines to `~/.config/pulse/default.pa`:
 
 ```
 load-module module-null-sink sink_name=combined_io sink_properties=device.description="Combined_Mic_and_Speaker" source_properties=device.class=abstract
-load-module module-loopback source=alsa_output.pci-0000_00_1f.3.analog-stereo.monitor sink=combined_io latency_msec=20
-load-module module-loopback source=alsa_input.pci-0000_00_1f.3.analog-stereo sink=combined_io latency_msec=20
-set-default-source alsa_input.pci-0000_00_1f.3.analog-stereo
+load-module module-loopback source=@DEFAULT_MONITOR@ sink=combined_io latency_msec=20 sink_dont_move=true
+load-module module-loopback sink=combined_io latency_msec=20 sink_dont_move=true
 load-module module-suspend-on-idle timeout=0
 ```
 
@@ -189,6 +216,13 @@ The modules were loaded for this session only.  Apply persistently:
 ./scripts/setup_pulse_combined.sh --apply --persist
 ```
 
+### Silence after plugging / unplugging a headset
+
+The loopbacks follow the default devices, so check which ones are default
+(`pactl get-default-source`, `pactl get-default-sink`) and pick the right ones in
+your sound settings.  An older setup that pinned `source=<device>` must be
+re-created once: `--remove`, then `--apply --persist`.
+
 ### Tear down and start fresh
 
 ```bash
@@ -216,7 +250,8 @@ pactl list short modules | grep -E "loopback|null"
 ```
 
 This unloads the loopback modules and the null sink from the running session
-and removes the pawnai-recorder block from `~/.config/pulse/default.pa`.
+and removes the persistent config (the PipeWire drop-in and/or the
+pawnai-recorder block in `~/.config/pulse/default.pa`).
 
 ---
 

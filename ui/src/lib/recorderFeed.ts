@@ -56,6 +56,29 @@ export function onRecorderEvent(ev: RecEvent): void {
       log.push("fault", `recorder: ${ev.message}`, [], "⚠");
       notify("warning", "Recorder", String(ev.message ?? ""));
       break;
+    case "ambient_opened":
+      log.push("rec", "ambient: conversation detected, listening…", [], "◌");
+      break;
+    case "ambient_promoted":
+      log.push("rec", `ambient: recording “${ev.title || ev.label}” as ${ev.label}`, [], "◉");
+      break;
+    case "ambient_rejected":
+      log.push("rec", `ambient: not kept${ev.reason ? ` · ${ev.reason}` : ""}`, [], "○");
+      break;
+    case "ambient_undecided":
+      log.push("rec", `ambient: kept for review${ev.reason ? ` · ${ev.reason}` : ""}`, [], "◐");
+      break;
+    case "ambient_published":
+      log.push("rec", `ambient: ${ev.label} uploaded · diarize queued`, [], "⇪");
+      notify("positive", "Conversation saved", String(ev.label ?? ""));
+      break;
+    case "ambient_failed":
+      log.push("fault", `ambient: ${ev.label || ev.id} upload failed${ev.error ? ` · ${ev.error}` : ""}`, [], "⚠");
+      notify("negative", "Ambient upload failed", String(ev.error ?? ""));
+      break;
+    case "ambient_discarded":
+      log.push("rec", `ambient: discarded ${ev.label || ev.id}`, [], "✕");
+      break;
     case "session_stopped":
       rec.stopSeq++;
       log.push("rec", `session ${ev.session_id} · ${fmtClock(Number(ev.elapsed_sec ?? 0))} · ${ev.chunks} chunks`, [], "■");

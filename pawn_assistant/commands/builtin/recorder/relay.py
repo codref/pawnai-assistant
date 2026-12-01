@@ -45,8 +45,57 @@ def status_of(snap: Optional[dict[str, Any]], reachable: bool) -> dict[str, Any]
         "notes": len(snap.get("notes") or []),
         "screenshots_enabled": bool(snap.get("screenshots_enabled")),
         "last_error": snap.get("last_error"),
+        "ambient": ambient_of(snap),
         "received_at_ms": round(time.time() * 1000),
     }
+
+
+def ambient_of(snap: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Compact ambient state for the HUD (None when ambient is not configured)."""
+    amb = (snap or {}).get("ambient")
+    if not isinstance(amb, dict):
+        return None
+    cur = amb.get("current") or None
+    kept = [c for c in amb.get("candidates") or [] if c.get("state") in ("rejected", "undecided", "failed")]
+    return {
+        "enabled": bool(amb.get("enabled")),
+        "paused": amb.get("paused"),
+        "error": amb.get("error"),
+        "checker": bool(amb.get("checker")),
+        "current": _cand(cur) if cur else None,
+        "kept": [_cand(c) for c in kept[:10]],
+    }
+
+
+def _cand(c: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": c.get("id") or "",
+        "state": c.get("state") or "",
+        "label": c.get("label") or "",
+        "title": c.get("title") or "",
+        "reason": c.get("reason") or "",
+        "started_at": c.get("started_at"),
+        "closed": bool(c.get("closed")),
+        "speech_s": round(float(c.get("speech_s") or 0.0)),
+        "duration_s": round(float(c.get("duration_s") or 0.0)),
+        "error": c.get("error"),
+    }
+
+
+def ambient_events(prev: Optional[dict[str, Any]], cur: dict[str, Any]) -> list[dict[str, Any]]:
+    """Candidate state changes between two snapshots: ``ambient_<state>`` events."""
+    before = {c.get("id"): c.get("state") for c in ((prev or {}).get("ambient") or {}).get("candidates") or []}
+    amb = cur.get("ambient") or {}
+    out: list[dict[str, Any]] = []
+    for c in reversed(amb.get("candidates") or []):  # oldest first
+        cid, state = c.get("id"), c.get("state")
+        if before.get(cid) == state:
+            continue
+        if cid not in before and state == "listening":
+            out.append({"name": "ambient_opened", **_cand(c)})
+        elif state in ("promoted", "rejected", "undecided", "published", "failed", "discarded"):
+            out.append({"name": f"ambient_{state}", **_cand(c)})
+    return out
 
 
 def level_of(payload: dict[str, Any]) -> dict[str, Any]:
@@ -91,6 +140,7 @@ def diff_events(prev: Optional[dict[str, Any]], cur: dict[str, Any]) -> list[dic
     for s in cur.get("screenshots") or []:
         if s.get("id") not in seen:
             out.append({"name": "screenshot_taken", "output": s.get("output") or ""})
+    out.extend(ambient_events(prev, cur))
     err = cur.get("last_error")
     if err and err != prev.get("last_error"):
         out.append({"name": "error", "message": str(err)})

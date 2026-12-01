@@ -45,6 +45,12 @@ class StatusMessage(_Msg):
     sample_rate: int = 16_000
     stream_rate: Optional[int] = None
     wake_paused: bool = False
+    # Remote-first models: which backend leads now ("remote" | "local" | None when
+    # the model is off), and why pawn-server is being skipped (breaker reason).
+    llm_backend: Optional[str] = None
+    tts_backend: Optional[str] = None
+    asr_backend: Optional[str] = None
+    remote_down: Optional[str] = None
 
 
 class MeterMessageV1(MeterMessage):

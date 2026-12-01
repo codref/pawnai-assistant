@@ -245,6 +245,10 @@ export interface StatusMessage {
   sample_rate: number;
   stream_rate: number | null;
   wake_paused: boolean;
+  llm_backend: string | null;
+  tts_backend: string | null;
+  asr_backend: string | null;
+  remote_down: string | null;
 }
 /**
  * Client → server: pick the protocol and the meter rate.

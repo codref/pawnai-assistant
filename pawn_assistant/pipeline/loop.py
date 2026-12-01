@@ -17,10 +17,9 @@ import psutil
 
 from pawn_assistant.audio.aec import AECSettings, AECUnavailable, EchoCancel
 from pawn_assistant.audio.beep import play_beep, play_pcm
-from pawn_assistant.audio.tts import PiperTTS
+from pawn_assistant.backends import RemoteHub, make_asr, make_llm, make_tts
 from pawn_assistant.commands import CommandContext, CommandRegistry, CommandRouter
 from pawn_assistant.commands.base import Announcement
-from pawn_assistant.commands.llm import IntentLLM
 from pawn_assistant.commands.phrasing import (
     PhraseFailed,
     PhraseSettings,
@@ -31,7 +30,6 @@ from pawn_assistant.audio.capture import AudioCapture, resample_mono
 from pawn_assistant.audio.gain import InputGain
 from pawn_assistant.audio.debug_dump import DebugAudioDump
 from pawn_assistant.config import Settings
-from pawn_assistant.pipeline.asr import WhisperASR
 from pawn_assistant.pipeline.streaming_asr import StreamingSettings, ZipformerASR
 from pawn_assistant.pipeline.vad import SileroVAD
 from pawn_assistant.pipeline.wake import WakeDetector
@@ -40,6 +38,13 @@ from pawn_assistant.wake_train.harvest import WakeHarvester, resolve_harvest_roo
 logger = logging.getLogger(__name__)
 
 EventCallback = Callable[[dict[str, Any]], None]
+
+
+def _local_resident(model: Any) -> bool:
+    """In-process residency: ``local_resident`` on fallback wrappers, else ``resident``."""
+    if model is None:
+        return False
+    return bool(getattr(model, "local_resident", model.resident))
 
 
 STATUS_INTERVAL_S = 1.0
@@ -97,14 +102,10 @@ class WakeLoop:
         self.gain = InputGain(self.capture, control=settings.gain_control)
         self.wake = WakeDetector(settings.wake_model)
         self.vad = SileroVAD(threshold=settings.vad_threshold)
-        self.asr = WhisperASR(
-            model_size=settings.whisper_model,
-            compute_type=settings.whisper_compute_type,
-            idle_unload_s=settings.whisper_idle_unload_s,
-            language=settings.asr_language,
-            initial_prompt=settings.asr_initial_prompt,
-            vad_filter=settings.asr_vad_filter,
-        )
+        # Remote-first models (pawn-server edge) with local fallback: while the
+        # server answers, Whisper / Qwen / Piper never load in this process.
+        self.remote = RemoteHub.from_settings(settings)
+        self.asr = make_asr(settings, self.remote)
         # Point 5 — streaming Zipformer (Whisper stays the fallback).
         self.stream_asr: Optional[ZipformerASR] = None
         if str(settings.asr_engine).lower() == "zipformer":
@@ -123,15 +124,10 @@ class WakeLoop:
             state_path=settings.commands_state_path(),
         )
         self.commands.setup(self.ctx)
-        self.llm: Optional[IntentLLM] = None
+        self.llm: Optional[Any] = None  # IntentLLM | FallbackLLM
         self.router: Optional[CommandRouter] = None
         if settings.intent_enabled:
-            self.llm = IntentLLM(
-                model=settings.intent_model,
-                n_threads=settings.intent_threads,
-                idle_unload_s=settings.intent_idle_unload_s,
-                intents=self.commands.intents(),
-            )
+            self.llm = make_llm(settings, self.commands.intents(), self.remote)
             self.router = CommandRouter(
                 ctx=self.ctx,
                 llm=self.llm,
@@ -146,15 +142,12 @@ class WakeLoop:
                 self.llm, PhraseSettings.from_settings(settings), registry=self.commands
             )
             self.llm.add_warmup(self.phraser.warmup)
-        self.tts: Optional[PiperTTS] = None
+        self.tts: Optional[Any] = None  # PiperTTS | FallbackTTS
         if settings.tts_enabled:
-            self.tts = PiperTTS(
-                voice=settings.tts_voice,
-                length_scale=settings.tts_length_scale,
-                volume=settings.tts_volume,
-                idle_unload_s=settings.tts_idle_unload_s,
-                speaker_id=settings.tts_speaker_id,
-            )
+            self.tts = make_tts(settings, self.remote)
+        # Plugins that run their own model calls (recorder ambient check).
+        self.ctx.asr, self.ctx.llm, self.ctx.remote = self.asr, self.llm, self.remote
+        self.ctx.busy = lambda: self._state not in (State.IDLE, State.STIR, State.FAULT)
 
         self.debug: Optional[DebugAudioDump] = None
         if settings.debug_audio_dir:
@@ -221,7 +214,7 @@ class WakeLoop:
                 "sample_rate": self.settings.sample_rate,
                 "wake_model": self.settings.wake_model,
                 "wake_threshold": self.settings.wake_threshold,
-                "whisper_resident": self.asr.resident,
+                "whisper_resident": _local_resident(self.asr),
                 "asr_engine": "zipformer" if self.stream_asr else "whisper",
                 "llm_resident": self.llm_resident,
                 "tts_resident": self.tts_resident,
@@ -231,6 +224,8 @@ class WakeLoop:
                 "aec": self.aec_active,
                 "barge_in": self.barge_in_ready,
                 "wake_paused": self.wake_paused,
+                **self.backend_status(),
+                "backends": self.backend_detail(),
             }
 
     @property
@@ -262,11 +257,12 @@ class WakeLoop:
 
     @property
     def llm_resident(self) -> bool:
-        return bool(self.llm and self.llm.resident)
+        """Local model loaded in this process (memory), not "ready to answer"."""
+        return bool(self.llm and _local_resident(self.llm))
 
     @property
     def tts_resident(self) -> bool:
-        return bool(self.tts and self.tts.resident)
+        return bool(self.tts and _local_resident(self.tts))
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -422,14 +418,39 @@ class WakeLoop:
             # Whole MB: finer steps would make the "on change" message fire every second.
             "rss_mb": float(round(self._rss_mb())),
             "overruns": self.capture.overruns,
-            "whisper_resident": self.asr.resident,
+            "whisper_resident": _local_resident(self.asr),
             "llm_resident": self.llm_resident,
             "tts_resident": self.tts_resident,
             "device_name": self.capture.device_info.name,
             "sample_rate": self.settings.sample_rate,
             "stream_rate": self.capture.device_info.stream_rate,
             "wake_paused": self.wake_paused,
+            **self.backend_status(),
         }
+
+    def backend_status(self) -> dict[str, Any]:
+        """Which backend leads per model + the breaker reason (HUD ``status``)."""
+        out: dict[str, Any] = {}
+        for key, model in (("llm", self.llm), ("tts", self.tts), ("asr", getattr(self, "asr", None))):
+            chain = getattr(model, "chain", None)
+            if model is None:
+                out[f"{key}_backend"] = None
+            elif chain is None:
+                out[f"{key}_backend"] = "local"
+            else:
+                lead = chain.first()
+                out[f"{key}_backend"] = getattr(lead, "id", None)
+        remote = getattr(self, "remote", None)
+        out["remote_down"] = remote.down() if remote is not None and remote.cfg.configured else None
+        return out
+
+    def backend_detail(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, model in (("llm", self.llm), ("tts", self.tts), ("asr", getattr(self, "asr", None))):
+            describe = getattr(model, "describe", None)
+            if describe is not None:
+                out[key] = describe()
+        return out
 
     def set_wake_paused(self, paused: bool) -> None:
         self.wake_paused = bool(paused)
@@ -838,6 +859,14 @@ class WakeLoop:
             jobs.append(self.llm.warmup)
         if self.tts is not None and not self.tts.resident:
             jobs.append(self.tts.load)
+        remote = getattr(self, "remote", None)
+        if remote is not None:
+            parts: list[str] = []
+            for model in (getattr(self, "asr", None), self.llm, self.tts):
+                fn = getattr(model, "remote_parts", None)
+                if fn is not None:
+                    parts += fn()
+            remote.warm_async(parts)
         if not jobs:
             return
 

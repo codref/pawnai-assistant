@@ -1,13 +1,16 @@
 """The ``combined_io`` PulseAudio/PipeWire bus: mic + speaker mixed into one monitor.
 
 Python port of ``pawnai-recorder/scripts/setup_pulse_combined.sh`` (same sink name,
-module arguments and ``default.pa`` markers, so the two can be mixed):
+module arguments, ``default.pa`` markers and PipeWire drop-in, so the two can be mixed):
 
 * :func:`create`   null-sink ``combined_io`` + a loopback from the speaker monitor and
-  one from the mic, default source pinned to the mic, auto-suspend off
+  one from the mic. Without an explicit mic/speaker the loopbacks follow the *default*
+  source / sink, so unplugging a headset just moves them to the next device.
 * :func:`remove`   unload the loopbacks feeding ``combined_io`` and the null-sink
 * :func:`recreate` both, in that order
-* :func:`persist` / :func:`unpersist`  the marked block in ``~/.config/pulse/default.pa``
+* :func:`persist` / :func:`unpersist`  load the bus at login: a ``pulse.cmd`` drop-in
+  under ``~/.config/pipewire/pipewire-pulse.conf.d`` on PipeWire (which ignores
+  ``default.pa``), the marked block in ``~/.config/pulse/default.pa`` on PulseAudio
 
 Record from ``combined_io.monitor``.
 """
@@ -28,6 +31,10 @@ DESCRIPTION = "Combined_Mic_and_Speaker"
 LATENCY_MS = 20
 MARKER = "# == pawnai-recorder combined_io begin =="
 MARKER_END = "# == pawnai-recorder combined_io end =="
+DEFAULT_SOURCE = "@DEFAULT_SOURCE@"
+DEFAULT_MONITOR = "@DEFAULT_MONITOR@"
+# pipewire-pulse: capture the monitor of the default sink, and keep following it.
+_FOLLOW_SINK_PROP = "stream.capture.sink=true"
 _TIMEOUT_S = 5.0
 
 
@@ -86,6 +93,13 @@ def _arg(args: str, key: str) -> str:
     return m.group(1).strip('"') if m else ""
 
 
+def _is_pipewire() -> bool:
+    try:
+        return "pipewire" in _pactl("info").lower()
+    except PulseError:
+        return False
+
+
 def _feeds_combined(name: str, args: str) -> bool:
     return name == "module-loopback" and _arg(args, "sink") == SINK
 
@@ -94,19 +108,41 @@ def _is_combined_null(name: str, args: str) -> bool:
     return name == "module-null-sink" and _arg(args, "sink_name") == SINK
 
 
+def _loopback_source(args: str) -> str:
+    """What a loopback into ``combined_io`` records: a source name or a default alias."""
+    if _FOLLOW_SINK_PROP in args:
+        return DEFAULT_MONITOR
+    return _arg(args, "source") or DEFAULT_SOURCE
+
+
+def _role(args: str) -> str:
+    return "speaker" if _loopback_source(args).endswith((".monitor", DEFAULT_MONITOR)) else "mic"
+
+
 # ---------------------------------------------------------------- detection
 
 
-def detect(mic: Optional[str] = None, speaker: Optional[str] = None) -> tuple[str, str]:
-    """``(mic source, speaker sink)``: the given ones, else the script's picks.
+def _default(kind: str) -> str:
+    try:
+        return _pactl(f"get-default-{kind}").strip()
+    except PulseError:
+        return ""
 
-    Speaker: the first sink that is not ``combined_io``. Mic: the first source that
-    is not a monitor.
+
+def detect(mic: Optional[str] = None, speaker: Optional[str] = None) -> tuple[str, str]:
+    """``(mic source, speaker sink)``: the given ones, else the current defaults.
+
+    Falls back to the first real sink / non-monitor source when there is no usable
+    default (the first-listed devices are often HDMI outputs / an empty headset jack).
     """
     if not speaker:
-        speaker = next((s for s in _sinks() if s != SINK), "")
+        sinks = [s for s in _sinks() if s != SINK]
+        default = _default("sink")
+        speaker = default if default in sinks else next(iter(sinks), "")
     if not mic:
-        mic = next((s for s in _sources() if not s.endswith(".monitor")), "")
+        sources = [s for s in _sources() if not s.endswith(".monitor")]
+        default = _default("source")
+        mic = default if default in sources else next(iter(sources), "")
     if not speaker:
         raise PulseError("no real output sink found")
     if not mic:
@@ -118,15 +154,40 @@ def _monitor_of(speaker: str) -> str:
     return speaker if speaker.endswith(".monitor") else f"{speaker}.monitor"
 
 
+def _loopback_args(role: str, device: Optional[str], pipewire: bool) -> list[str]:
+    """module-loopback arguments; ``device`` None = follow the default source / sink."""
+    tail = [f"sink={SINK}", f"latency_msec={LATENCY_MS}", "sink_dont_move=true"]
+    if device:
+        src = _monitor_of(device) if role == "speaker" else device
+        return [f"source={src}", *tail]
+    if role == "mic":
+        return tail
+    if pipewire:
+        return [*tail, f"source_output_properties={_FOLLOW_SINK_PROP}"]
+    return [f"source={DEFAULT_MONITOR}", *tail]  # PulseAudio resolves this once, at load
+
+
 # ---------------------------------------------------------------- status
 
 
-def config_file() -> Path:
+def pipewire_config_file() -> Path:
+    return Path(os.path.expanduser("~")) / ".config" / "pipewire" / "pipewire-pulse.conf.d" / "pawnai-combined-io.conf"
+
+
+def pulse_config_file() -> Path:
     return Path(os.path.expanduser("~")) / ".config" / "pulse" / "default.pa"
 
 
+def config_file(pipewire: Optional[bool] = None) -> Path:
+    if pipewire is None:
+        pipewire = _is_pipewire()
+    return pipewire_config_file() if pipewire else pulse_config_file()
+
+
 def is_persisted() -> bool:
-    path = config_file()
+    if pipewire_config_file().is_file():
+        return True
+    path = pulse_config_file()
     try:
         return path.is_file() and MARKER in path.read_text(encoding="utf-8")
     except OSError:
@@ -148,7 +209,7 @@ def status() -> dict:
     try:
         result["active"] = SINK in _sinks()
         result["loopbacks"] = [
-            {"module": mid, "source": _arg(args, "source")}
+            {"module": mid, "source": _loopback_source(args), "role": _role(args)}
             for mid, name, args in _modules()
             if _feeds_combined(name, args)
         ]
@@ -162,9 +223,12 @@ def status() -> dict:
 
 
 def create(mic: Optional[str] = None, speaker: Optional[str] = None) -> dict:
-    """Load whatever of the bus is missing. Returns :func:`status` plus ``steps``."""
-    mic, speaker = detect(mic, speaker)
-    monitor = _monitor_of(speaker)
+    """Load whatever of the bus is missing. Returns :func:`status` plus ``steps``.
+
+    ``mic`` / ``speaker`` pin the loopbacks to those devices; left empty they follow
+    the default source / sink. Idempotent: an existing bus is left as is.
+    """
+    pipewire = _is_pipewire()
     steps: list[str] = []
 
     if SINK in _sinks():
@@ -181,34 +245,44 @@ def create(mic: Optional[str] = None, speaker: Optional[str] = None) -> dict:
             pass
         steps.append(f"created {SINK}")
 
-    feeding = {_arg(args, "source") for _, name, args in _modules() if _feeds_combined(name, args)}
-    for source, what in ((monitor, "speaker"), (mic, "mic")):
-        if source in feeding:
-            steps.append(f"{what} loopback from {source} already exists")
+    present = {_role(args): _loopback_source(args) for _, name, args in _modules() if _feeds_combined(name, args)}
+    for role, device in (("speaker", speaker), ("mic", mic)):
+        if role in present:
+            steps.append(f"{role} loopback from {present[role]} already exists")
             continue
-        _pactl(
-            "load-module", "module-loopback",
-            f"source={source}", f"sink={SINK}", f"latency_msec={LATENCY_MS}",
-        )
-        steps.append(f"{what} loopback from {source}")
+        args = _loopback_args(role, device, pipewire)
+        _pactl("load-module", "module-loopback", *args)
+        steps.append(f"{role} loopback from {_loopback_source(' '.join(args))}")
 
-    _pactl("set-default-source", mic)
-    steps.append(f"default source {mic}")
+    # WirePlumber may restore a saved muted / 0% state for combined_io.
+    for cmd in (("set-sink-mute", SINK, "0"), ("set-sink-volume", SINK, "100%")):
+        try:
+            _pactl(*cmd)
+        except PulseError:
+            pass
 
-    suspend = [(mid, args) for mid, name, args in _modules() if name == "module-suspend-on-idle"]
-    if any(_arg(args, "timeout") == "0" for _, args in suspend):
-        steps.append("auto-suspend already off")
-    else:
-        for mid, _ in suspend:
+    if mic:
+        _pactl("set-default-source", mic)
+        steps.append(f"default source {mic}")
+
+    if not pipewire:  # pipewire-pulse has no module-suspend-on-idle; loopbacks keep nodes awake
+        suspend = [(mid, args) for mid, name, args in _modules() if name == "module-suspend-on-idle"]
+        if any(_arg(args, "timeout") == "0" for _, args in suspend):
+            steps.append("auto-suspend already off")
+        else:
+            for mid, _ in suspend:
+                try:
+                    _pactl("unload-module", mid)
+                except PulseError:
+                    pass
             try:
-                _pactl("unload-module", mid)
-            except PulseError:
-                pass
-        _pactl("load-module", "module-suspend-on-idle", "timeout=0")
-        steps.append("auto-suspend off")
+                _pactl("load-module", "module-suspend-on-idle", "timeout=0")
+                steps.append("auto-suspend off")
+            except PulseError as exc:
+                steps.append(f"auto-suspend unchanged ({exc.message})")
 
     out = status()
-    out.update({"steps": steps, "mic": mic, "speaker": speaker})
+    out.update({"steps": steps, "mic": mic or DEFAULT_SOURCE, "speaker": speaker or DEFAULT_MONITOR})
     return out
 
 
@@ -219,7 +293,7 @@ def remove() -> dict:
     for mid, name, args in modules:
         if _feeds_combined(name, args):
             _pactl("unload-module", mid)
-            steps.append(f"unloaded loopback #{mid} ({_arg(args, 'source')})")
+            steps.append(f"unloaded loopback #{mid} ({_loopback_source(args)})")
     for mid, name, args in modules:
         if _is_combined_null(name, args):
             _pactl("unload-module", mid)
@@ -238,7 +312,7 @@ def recreate(mic: Optional[str] = None, speaker: Optional[str] = None) -> dict:
     return out
 
 
-# ---------------------------------------------------------------- default.pa
+# ---------------------------------------------------------------- persistence
 
 
 def _strip_block(text: str) -> str:
@@ -255,46 +329,76 @@ def _strip_block(text: str) -> str:
     return "".join(out).rstrip("\n") + ("\n" if out else "")
 
 
-def persist(mic: Optional[str] = None, speaker: Optional[str] = None) -> dict:
-    """Write (or replace) the marked block so the bus survives a PulseAudio restart."""
-    mic, speaker = detect(mic, speaker)
-    monitor = _monitor_of(speaker)
-    path = config_file()
+def _null_sink_args() -> str:
+    return f"module-null-sink sink_name={SINK} sink_properties=device.description={DESCRIPTION}"
+
+
+def _write_pipewire(mic: Optional[str], speaker: Optional[str], stamp: str) -> Path:
+    path = pipewire_config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cmds = [_null_sink_args()] + [
+        "module-loopback " + " ".join(_loopback_args(role, dev, True))
+        for role, dev in (("speaker", speaker), ("mic", mic))
+    ]
+    body = "\n".join(f'    {{ cmd = "load-module" args = "{c}" flags = [ "nofail" ] }}' for c in cmds)
+    path.write_text(
+        f"# Created by PAWN (pawnai_recorder.core.pulse_combined) on {stamp}\n"
+        "# Combined mic + speaker recording bus; loaded by pipewire-pulse at login.\n"
+        "# Loopbacks without a source follow the default mic / speaker.\n"
+        f"pulse.cmd = [\n{body}\n]\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _write_pulse(mic: Optional[str], speaker: Optional[str], stamp: str) -> Path:
+    path = pulse_config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = path.read_text(encoding="utf-8") if path.is_file() else ""
-    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    block = "\n".join((
+    lines = [
         "",
         MARKER,
         f"# Created by PAWN (pawnai_recorder.core.pulse_combined) on {stamp}",
         "# Combined mic + speaker recording bus.",
         "# The monitor source is marked device.class=abstract so browsers skip it as a mic candidate.",
-        f'load-module module-null-sink sink_name={SINK} sink_properties=device.description="{DESCRIPTION}"',
+        f"load-module {_null_sink_args()}",
         f"update-source-proplist {MONITOR} device.class=abstract",
-        f"load-module module-loopback source={monitor} sink={SINK} latency_msec={LATENCY_MS}",
-        f"load-module module-loopback source={mic} sink={SINK} latency_msec={LATENCY_MS}",
-        f"set-default-source {mic}",
-        "load-module module-suspend-on-idle timeout=0",
-        MARKER_END,
-        "",
-    ))
-    path.write_text(_strip_block(existing) + block, encoding="utf-8")
+        "load-module module-loopback " + " ".join(_loopback_args("speaker", speaker, False)),
+        "load-module module-loopback " + " ".join(_loopback_args("mic", mic, False)),
+    ]
+    if mic:
+        lines.append(f"set-default-source {mic}")
+    lines += ["load-module module-suspend-on-idle timeout=0", MARKER_END, ""]
+    path.write_text(_strip_block(existing) + "\n".join(lines), encoding="utf-8")
+    return path
+
+
+def persist(mic: Optional[str] = None, speaker: Optional[str] = None) -> dict:
+    """Load the bus at every login, following the default devices unless pinned."""
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    if _is_pipewire():
+        path = _write_pipewire(mic, speaker, stamp)
+    else:
+        path = _write_pulse(mic, speaker, stamp)
     out = status()
-    out.update({"steps": [f"wrote {path}"], "mic": mic, "speaker": speaker})
+    out.update({"steps": [f"wrote {path}"], "mic": mic or DEFAULT_SOURCE, "speaker": speaker or DEFAULT_MONITOR})
     return out
 
 
 def unpersist() -> dict:
-    path = config_file()
+    steps: list[str] = []
+    pw = pipewire_config_file()
+    if pw.is_file():
+        pw.unlink()
+        steps.append(f"removed {pw}")
+    path = pulse_config_file()
     if path.is_file():
         text = path.read_text(encoding="utf-8")
         if MARKER in text:
             path.write_text(_strip_block(text), encoding="utf-8")
-            out = status()
-            out["steps"] = [f"removed the block from {path}"]
-            return out
+            steps.append(f"removed the block from {path}")
     out = status()
-    out["steps"] = [f"no pawnai-recorder block in {path}"]
+    out["steps"] = steps or ["nothing persisted"]
     return out
 
 

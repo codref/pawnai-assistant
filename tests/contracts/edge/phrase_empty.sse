@@ -1,0 +1,3 @@
+event: error
+data: {"message": "ollama@gemma3:4b returned no text"}
+

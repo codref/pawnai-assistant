@@ -1,0 +1,9 @@
+{
+  "form": {"language": "it", "prompt": "luce, cucina, timer", "model": "small"},
+  "file": "16 kHz mono 16-bit PCM WAV, field name \"file\"",
+  "response": {"text": "accendi la luce in cucina", "ms": 640.2, "model": "faster-whisper/small"},
+  "unknown_model": {
+    "status": 422,
+    "detail": {"message": "unknown ASR model 'huge'", "models": ["tiny", "base", "small", "medium"]}
+  }
+}

@@ -138,10 +138,20 @@ class FakeVoice:
         self.claims: list[tuple[str, str]] = []
         self.statuses: list[dict] = []
         self.requests: list[dict] = []
+        self.sessions: list[dict[str, Any]] = []
+        self.session_reply: Any = {
+            "conversation": "voice:dev-laptop:20261130080000", "resumed": False, "turns": 0, "access": "chat",
+        }
 
     def voice(self, conversation, message, *, access="chat", lang="it", on_progress=None, device_id=None):
         self.calls.append({"conversation": conversation, "access": access, "device_id": device_id})
         return VoiceAnswer("Ok.", access=access)
+
+    def session(self, device_id, *, lang="it", new=False):
+        self.sessions.append({"device_id": device_id, "lang": lang, "new": new})
+        if isinstance(self.session_reply, Exception):
+            raise self.session_reply
+        return dict(self.session_reply)
 
     def active_thread(self, exclude_device=None):
         self.exclude = exclude_device
@@ -186,6 +196,60 @@ def test_turns_carry_device_id(pawn) -> None:
     router.handle("parliamo")
     router.handle("come va")
     assert cmd.client.calls[-1]["device_id"] == "dev-laptop"
+
+
+def test_wake_asks_server_for_rolling_session_once(pawn) -> None:
+    ctx, router, cmd, _ = pawn
+    assert router.handle("parliamo").reply == "Dimmi."
+    router.handle("mi chiamo Davide")
+    router.handle("e tu?")
+    assert cmd.client.sessions == [{"device_id": "dev-laptop", "lang": ctx.lang, "new": False}]
+    assert {c["conversation"] for c in cmd.client.calls} == {"voice:dev-laptop:20261130080000"}
+
+    router.handle("fine conversazione")
+    cmd.client.session_reply = {**cmd.client.session_reply, "resumed": True, "turns": 2}
+    assert router.handle("parliamo").reply == "Riprendiamo. Dimmi."
+    router.handle("come mi chiamo?")
+    assert len(cmd.client.sessions) == 2
+    assert cmd.client.calls[-1]["conversation"] == "voice:dev-laptop:20261130080000"
+    assert [t["who"] for t in ctx.ui.data(CHAT_WIDGET)["turns"]] == ["you", "pawn", "you", "pawn", "you", "pawn"]
+
+
+def test_server_rollover_starts_a_fresh_transcript(pawn) -> None:
+    ctx, router, cmd, _ = pawn
+    router.handle("parliamo")
+    router.handle("ciao")
+    router.handle("fine conversazione")
+    cmd.client.session_reply = {"conversation": "voice:dev-laptop:20261201090000", "resumed": False, "turns": 0}
+    router.handle("parliamo")
+    assert cmd.conversation == "voice:dev-laptop:20261201090000"
+    assert ctx.ui.data(CHAT_WIDGET)["turns"] == []
+
+
+def test_unknown_device_falls_back_to_local_key(pawn) -> None:
+    _ctx, router, cmd, _ = pawn
+    cmd.client.session_reply = PawnError("HTTP 404", status=404)
+    router.handle("parliamo")
+    router.handle("ciao")
+    first = cmd.client.calls[-1]["conversation"]
+    assert first.startswith("voice:") and first != "voice:dev-laptop:20261130080000"
+    router.handle("fine conversazione")
+    router.handle("parliamo")
+    router.handle("ciao")
+    assert cmd.client.calls[-1]["conversation"] == first
+
+
+def test_new_conversation_asks_the_server(pawn) -> None:
+    ctx, router, cmd, _ = pawn
+    router.handle("parliamo")
+    router.handle("ciao")
+    cmd.client.session_reply = {"conversation": "voice:dev-laptop:20261130090000", "resumed": False, "turns": 0}
+    res = router.handle("cambiamo argomento")
+    assert res.intent == "pawn.new" and res.reply == "Ok, nuova conversazione."
+    assert cmd.client.sessions[-1]["new"] is True
+    assert ctx.floor == "pawn" and ctx.ui.data(CHAT_WIDGET)["turns"] == []
+    router.handle("allora")
+    assert cmd.client.calls[-1]["conversation"] == "voice:dev-laptop:20261130090000"
 
 
 def test_resume_claims_the_phone_thread(pawn) -> None:

@@ -96,6 +96,33 @@ asr:
     # hotwords_file: ./hotwords.txt   # one command phrase per line (beam search)
     idle_unload_s: 300
 
+backends:
+  # Remote-first models on pawn-server, local as the fallback (desktop memory
+  # saver, like the Android app). While the server answers, Qwen / Piper /
+  # faster-whisper never load in this process. An unreachable server is
+  # skipped for down_unreachable_s, an erroring one for down_error_s, then
+  # tried again. [local] = standalone device (no network, today's behaviour).
+  # Needs pawn-server's /v1/pawn/edge/* endpoints (pawnai docs/EDGE_PROTOCOL.md).
+  llm: [remote, local]      # intents + reply phrasing
+  tts: [remote, local]      # Kokoro on pawn-server → Piper
+  asr: [remote, local]      # command transcription (zipformer streaming stays local)
+  models:                   # `pawn-assistant backends models` lists the ids
+    intent: ""              # e.g. ollama@gemma3:1b — small and fast; "" = server default
+    phrase: ""              # "" = same as intent
+    asr: ""                 # whisper size on the server: tiny|base|small|medium
+  remote_voice: ""          # Kokoro voice id; "" = server default
+  # server_url:             # unset = commands.pawn.server_url
+  # token:                  # unset = commands.pawn.token
+  local_standby: true       # start loading the local LLM as soon as the server fails
+  down_unreachable_s: 60
+  down_error_s: 20
+  timeouts:                 # seconds per remote call before falling back
+    connect_s: 1.5
+    intent_s: 4
+    phrase_first_token_s: 2.5
+    asr_s: 6
+    tts_s: 5
+
 intent:
   # Fast-path phrase match first; the local LLM only runs on a miss.
   enabled: true
@@ -170,13 +197,23 @@ commands:
     # POST /v1/pawn/voice; "parliamo" starts a conversation.
     server_url: http://192.168.1.61:8000
     token: ""
+    # Model for conversations: a pawn-server catalog id (provider@model, see
+    # `pawn-assistant backends models`), like the picker in the pawn chat UI.
+    # Empty → the server's devices.voice_model, else its background model.
+    # Ignored by the server when devices.allow_device_model is false.
+    model: ""
     # Keypad code for "sblocca le sessioni" → full agent access (all skills
     # and tools) until the conversation ends or unlock_max_minutes pass.
     unlock_code: "1234"
     unlock_max_minutes: 15
     lockout_s: 60          # keypad disabled after 3 wrong codes
     timeout_s: 90          # per agent turn
-    followup_timeout_s: 8  # silence after a reply that ends the conversation
+    followup_timeout_s: 8  # silence after a reply that hands back to the wake word
+    # The topic carries over to the next "parliamo": a registered laptop
+    # resumes pawn-server's rolling session (server devices.session_idle_hours);
+    # an unregistered one keeps its local key this long after the last turn.
+    # "Nuova conversazione" / "cambiamo argomento" starts afresh.
+    session_idle_hours: 8
     thinking_cue_s: 4      # soft blip if pawn is still thinking
     # Once registered (`pawn-assistant device register`), turns carry this
     # laptop's device id: "continua qui" takes over the phone's conversation
@@ -225,6 +262,23 @@ recorder:
     #   "{ts}" -> 231015143022_01.flac, "{ts}_dev{device_id}" -> 231015143022_dev3_01.flac
     timestamp_format: "{ts}"
     datetime_format: "%y%m%d%H%M%S"
+
+  # Ambient recording: always-on listening. Voice activity groups speech into
+  # conversations; after check_after_s of speech the first minutes are
+  # transcribed (edge ASR) and judged by one LLM call. Coherent ones become
+  # sessions named amb-<yymmdd-HHMM>-<topic>, uploaded when they end and
+  # diarized only (kind: ambient, no item extraction). Rejected ones stay
+  # local for retention_days. Paused while a take runs or PAWN is talking.
+  # Toggle at runtime: HUD, or "attiva/disattiva l'ascolto ambientale".
+  ambient:
+    enabled: false
+    source: ""            # "" = capture.sink monitor / combined_io.monitor / default mic
+    vad_threshold: 0.45
+    open_speech_s: 8      # speech within open_window_s (30 s) that opens a conversation
+    close_gap_s: 120      # silence that closes it
+    check_after_s: 90     # speech seconds before the coherence check
+    retention_days: 3
+    check_model: ""       # pawn-server model for the check; "" = its background model
 
   # S3-compatible bucket the chunks and screenshots go to. Empty = keep them local.
   s3:

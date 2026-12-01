@@ -193,13 +193,16 @@ def build_transcribe_diarize_payload(
     annotations: Optional[Sequence[dict]] = None,
     screenshots: Optional[Sequence[dict]] = None,
     chain_agent: Optional[ChainAgent] = None,
+    kind: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build one ``transcribe-diarize`` message.
 
     Annotation and screenshot lists are included only when non-empty.
     When *chain_agent* is not ``None``, it is set on the payload (use
     :data:`CHAIN_AGENT_OFF` for intermediate chunks and
-    :data:`CHAIN_AGENT_SESSION_COMPLETED` on finalize).
+    :data:`CHAIN_AGENT_SESSION_COMPLETED` on finalize). *kind* (``ambient``)
+    labels the session server-side; omitted for manual takes so older
+    consumers see the same object.
     """
     td = transcribe_config or {}
     payload: Dict[str, Any] = {
@@ -212,6 +215,8 @@ def build_transcribe_diarize_payload(
     }
     if chain_agent is not None:
         payload["chain_agent"] = chain_agent
+    if kind:
+        payload["kind"] = kind
     if annotations:
         payload["annotations"] = list(annotations)
     if screenshots:

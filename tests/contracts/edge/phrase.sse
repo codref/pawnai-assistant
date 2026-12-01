@@ -1,0 +1,12 @@
+event: delta
+data: {"text": "Fatto"}
+
+event: delta
+data: {"text": ", luce"}
+
+event: delta
+data: {"text": " accesa."}
+
+event: done
+data: {"model": "ollama@gemma3:4b", "ms": 412.0}
+

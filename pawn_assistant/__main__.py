@@ -290,9 +290,24 @@ def _command_settings(config: Optional[str]):
     return load_settings(config)
 
 
+def _force_backend(settings, backend: Optional[str]):
+    """``--backend remote|local``: pin every model to one end of the chain."""
+    import dataclasses
+
+    settings = dataclasses.replace(settings, intent_idle_unload_s=0, tts_idle_unload_s=0)
+    if backend in (None, "", "auto"):
+        return settings
+    if backend not in ("remote", "local"):
+        console.print("[red]--backend must be remote, local or auto[/]")
+        raise typer.Exit(2)
+    raw = dict(settings.backends or {})
+    raw.update({"llm": [backend], "tts": [backend], "asr": [backend]})
+    return dataclasses.replace(settings, backends=raw)
+
+
 def _build_router(settings, *, use_llm: bool = True):
+    from pawn_assistant.backends import make_llm
     from pawn_assistant.commands import CommandContext, CommandRegistry, CommandRouter
-    from pawn_assistant.commands.llm import IntentLLM
 
     # Same enabled set as `serve` (YAML + HUD toggles), but read-only state.
     state_path = settings.commands_state_path()
@@ -303,12 +318,7 @@ def _build_router(settings, *, use_llm: bool = True):
         recorder.attach_to_service(settings.config_path)  # talk to the recorder `serve` hosts
     llm = None
     if use_llm and settings.intent_enabled:
-        llm = IntentLLM(
-            model=settings.intent_model,
-            n_threads=settings.intent_threads,
-            idle_unload_s=0,
-            intents=registry.intents(),
-        )
+        llm = make_llm(settings, registry.intents())
     return CommandRouter(
         ctx=CommandContext(lang=settings.reply_language, config_path=settings.config_path),
         llm=llm,
@@ -407,9 +417,12 @@ def ask(
         None, "--phrase/--no-phrase", help="Reword the reply with the LLM (default: config)"
     ),
     samples: int = typer.Option(1, "--samples", "-n", help="Phrased variants to generate"),
+    backend: Optional[str] = typer.Option(
+        None, "--backend", help="remote | local | auto (config order) for LLM + TTS"
+    ),
 ) -> None:
     """Route a typed command through fast-path → LLM → handler (no mic)."""
-    settings = _command_settings(config)
+    settings = _force_backend(_command_settings(config), backend)
     router = _build_router(settings, use_llm=not no_llm)
     if eval_file is not None:
         if router.llm is not None:
@@ -432,17 +445,17 @@ def ask(
     else:
         console.print(f"[bold green]PAWN:[/] {res.reply}")
     if speak and settings.tts_enabled and reply:
-        from pawn_assistant.audio.tts import PiperTTS
+        from pawn_assistant.backends import make_tts
 
-        tts = PiperTTS(
-            voice=settings.tts_voice,
-            length_scale=settings.tts_length_scale,
-            volume=settings.tts_volume,
-            idle_unload_s=0,
-            speaker_id=settings.tts_speaker_id,
-        )
+        tts = make_tts(settings)
         speech = tts.speak(reply)
-        console.print(f"[dim]tts {speech.synth_ms:.0f} ms for {speech.duration_ms:.0f} ms audio[/]")
+        chain = getattr(tts, "chain", None)
+        via = f" via {chain.status.last_used}" if chain is not None else ""
+        console.print(f"[dim]tts{via} {speech.synth_ms:.0f} ms for {speech.duration_ms:.0f} ms audio[/]")
+    llm_chain = getattr(router.llm, "chain", None)
+    if llm_chain is not None and llm_chain.status.last_used:
+        skipped = f" (skipped {'; '.join(llm_chain.status.skipped)})" if llm_chain.status.skipped else ""
+        console.print(f"[dim]llm via {llm_chain.status.last_used}{skipped}[/]")
     active = _active_commands(router)
     if "radio" in active:
         console.print("[dim]radio playing — Ctrl+C to stop[/]")
@@ -830,6 +843,114 @@ def models_pull(
 
         with console.status(f"Piper voice {settings.tts_voice}…"):
             console.print(f"voice    → {resolve_voice(settings.tts_voice)[0]}")
+
+
+backends_app = typer.Typer(
+    name="backends", help="Remote-first (pawn-server) / local-fallback models.", no_args_is_help=True
+)
+app.add_typer(backends_app, name="backends")
+
+
+def _hub(config: Optional[str]):
+    from pawn_assistant.backends import RemoteHub
+
+    settings = _command_settings(config)
+    hub = RemoteHub.from_settings(settings)
+    if not hub.cfg.configured:
+        console.print("[yellow]no pawn-server configured[/] (backends.server_url or commands.pawn.server_url)")
+        raise typer.Exit(1)
+    return settings, hub
+
+
+@backends_app.command("models")
+def backends_models(config: Optional[str] = _CONFIG_OPT) -> None:
+    """List pawn-server's model catalog; marks the ids picked per role."""
+    from pawn_assistant.backends import EdgeError
+
+    _settings, hub = _hub(config)
+    try:
+        catalog = hub.client.models()
+    except EdgeError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+    picked = {
+        "intent": hub.cfg.intent_model,
+        "phrase": hub.cfg.phrase_model,
+        "conversation": hub.cfg.conversation_model,
+    }
+    table = Table(title=f"pawn-server models — {hub.cfg.server_url}")
+    for col in ("id", "provider", "roles"):
+        table.add_column(col)
+    for entry in catalog.get("models") or []:
+        mid = str(entry.get("id") or "")
+        roles = [r for r, v in picked.items() if v == mid]
+        if mid == catalog.get("default"):
+            roles.append("server default")
+        table.add_row(mid, str(entry.get("provider") or ""), ", ".join(roles))
+    console.print(table)
+    console.print(
+        "[dim]pick per role in YAML: backends.models.intent / backends.models.phrase / "
+        "commands.pawn.model (conversation)[/]"
+    )
+
+
+@backends_app.command("check")
+def backends_check(config: Optional[str] = _CONFIG_OPT) -> None:
+    """Probe pawn-server's edge endpoints: latency and the model that answered."""
+    import numpy as np
+
+    from pawn_assistant.backends import EdgeError
+    from pawn_assistant.backends.audio import wav_bytes
+    from pawn_assistant.commands.registry import CommandRegistry
+    from pawn_assistant.commands.llm import build_json_schema, build_system_prompt
+
+    settings, hub = _hub(config)
+    c, cfg = hub.client, hub.cfg
+    table = Table(title=f"edge check — {cfg.server_url}")
+    for col in ("probe", "result", "ms", "model"):
+        table.add_column(col)
+
+    def probe(name: str, fn) -> None:
+        t0 = time.perf_counter()
+        try:
+            detail, model = fn()
+            table.add_row(name, f"[green]{detail}[/]", f"{(time.perf_counter() - t0) * 1000:.0f}", model or "")
+        except EdgeError as exc:
+            table.add_row(name, f"[red]{exc}[/]", f"{(time.perf_counter() - t0) * 1000:.0f}", "")
+
+    intents = CommandRegistry(config=settings.commands, state_path=None).intents()
+    def _warm():
+        models = [m for m in dict.fromkeys((cfg.intent_model, cfg.phrase_model)) if m]
+        c.warm(["llm", "tts", "asr"], models=models, asr_model=cfg.asr_model)
+        return "ok", ", ".join(models) or None
+
+    probe("health", lambda: (f"{c.health():.0f} ms", None))
+    probe("warm", _warm)
+
+    def _intent():
+        out = c.intent(build_system_prompt(intents), "che ore sono", build_json_schema(intents), model=cfg.intent_model)
+        return str(out.get("content")), out.get("model")
+
+    def _phrase():
+        text = "".join(c.phrase([{"role": "user", "content": "Di' ciao in una parola."}], model=cfg.phrase_model, max_tokens=8))
+        return text.strip() or "(empty)", cfg.phrase_model or None
+
+    def _asr():
+        out = c.asr(wav_bytes(np.zeros(16_000, dtype=np.float32), 16_000), language=cfg.language, model=cfg.asr_model)
+        return repr(out.get("text") or ""), out.get("model")
+
+    def _tts():
+        pcm = c.speech("ciao", voice=cfg.remote_voice, language=settings.reply_language)
+        return f"{len(pcm) // 2 / 24_000:.2f} s audio", "kokoro"
+
+    probe("intent", _intent)
+    probe("phrase", _phrase)
+    probe("asr", _asr)
+    probe("tts", _tts)
+    console.print(table)
+    console.print(
+        f"[dim]order: llm={list(cfg.llm)} tts={list(cfg.tts)} asr={list(cfg.asr)}[/]"
+    )
 
 
 wake_train_app = typer.Typer(

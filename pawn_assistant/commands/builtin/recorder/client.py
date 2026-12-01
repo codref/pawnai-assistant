@@ -27,6 +27,20 @@ def start_body(label: Optional[str], sink: Optional[str], device_id: Optional[in
     return body
 
 
+def ambient_request(action: Optional[str], cid: Optional[str], label: Optional[str]) -> tuple:
+    """``(method, path, body)`` for the ambient routes.
+
+    No action = status; ``enable`` / ``disable``; with *cid*: ``promote`` /
+    ``discard`` / ``rename`` (``label`` for promote and rename).
+    """
+    if action is None:
+        return "GET", "/ambient", None
+    if cid is None:
+        return "POST", f"/ambient/{action}", {}
+    body = {"label": label} if label else {}
+    return "POST", f"/ambient/candidates/{cid}/{action}", body
+
+
 class RecorderClient:
     def __init__(self, url: str = "http://127.0.0.1:8765", token: str = "", timeout: float = 5.0) -> None:
         self.url = url.rstrip("/")
@@ -101,6 +115,10 @@ class RecorderClient:
         if action is None:
             return self.call("GET", "/capture/combined")
         return self.call("POST", f"/capture/combined/{action}", body or {}, timeout=30)
+
+    def ambient(self, action: Optional[str] = None, cid: Optional[str] = None, label: Optional[str] = None) -> dict:
+        method, path, body = ambient_request(action, cid, label)
+        return self.call(method, path, body, timeout=30)
 
     # ------------------------------------------------------------------ events
 

@@ -2,7 +2,14 @@
 // REC start popover: session name (new, auto, or a past one to add a take to),
 // capture source, and the combined_io mic+speaker sink controls.
 import { computed, onMounted, ref } from "vue";
-import { recorderApi, type CombinedAction, type CombinedStatus, type RecStartOptions } from "@/api/settings";
+import {
+  recorderApi,
+  type CandidateAction,
+  type CombinedAction,
+  type CombinedStatus,
+  type RecStartOptions,
+} from "@/api/settings";
+import { useRecorder } from "@/stores/recorder";
 import { errorText } from "@/api/http";
 import { COMBINED_MONITOR, buildSources, rememberSource, rememberedSource, toStartBody } from "@/lib/recStart";
 
@@ -18,6 +25,31 @@ const busy = ref(false);
 const sinkBusy = ref<CombinedAction | null>(null);
 const error = ref("");
 const sinkNote = ref("");
+const rec = useRecorder();
+const ambient = computed(() => rec.ambient);
+const ambientBusy = ref(false);
+
+async function toggleAmbient(on: boolean) {
+  if (ambientBusy.value) return;
+  ambientBusy.value = true;
+  error.value = "";
+  try {
+    await recorderApi.ambient(on);
+  } catch (e) {
+    error.value = errorText(e);
+  } finally {
+    ambientBusy.value = false;
+  }
+}
+
+async function candidate(id: string, action: CandidateAction) {
+  error.value = "";
+  try {
+    await recorderApi.candidate(id, action);
+  } catch (e) {
+    error.value = errorText(e);
+  }
+}
 
 const sources = computed(() => buildSources(opts.value));
 const combined = computed<CombinedStatus>(() => opts.value?.combined ?? { available: false, active: false });
@@ -192,6 +224,36 @@ async function sink(action: CombinedAction) {
         </div>
         <div v-if="sinkNote" class="rsp-dim rsp-note">{{ sinkNote }}</div>
       </div>
+
+      <div v-if="ambient" class="rsp-sink rsp-amb">
+        <div class="rsp-sink-head">
+          <q-toggle
+            dense
+            dark
+            size="sm"
+            color="primary"
+            :model-value="ambient.enabled"
+            :disable="ambientBusy"
+            label="Ambient"
+            title="Listen all the time and record conversations by themselves (no item extraction)"
+            @update:model-value="toggleAmbient($event)"
+          />
+          <span class="rsp-dim">
+            <template v-if="ambient.error">{{ ambient.error }}</template>
+            <template v-else-if="!ambient.enabled">off</template>
+            <template v-else-if="ambient.paused">paused ({{ ambient.paused }})</template>
+            <template v-else-if="ambient.current">{{ ambient.current.state }} · {{ ambient.current.title || "conversation" }}</template>
+            <template v-else>listening</template>
+          </span>
+        </div>
+        <ul v-if="ambient.kept.length" class="rsp-kept">
+          <li v-for="c in ambient.kept" :key="c.id">
+            <span class="rsp-k" :title="c.reason">{{ c.title || c.label || c.id }} · {{ Math.round(c.speech_s / 60) }}m</span>
+            <button type="button" class="hud-btn" @click="candidate(c.id, 'promote')">Keep</button>
+            <button type="button" class="hud-btn danger" @click="candidate(c.id, 'discard')">Delete</button>
+          </li>
+        </ul>
+      </div>
     </template>
 
     <div v-if="error" class="rsp-err">{{ error }}</div>
@@ -254,6 +316,28 @@ async function sink(action: CombinedAction) {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
+}
+.rsp-kept {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.25rem;
+  max-height: 8rem;
+  overflow-y: auto;
+}
+.rsp-kept li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.rsp-k {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .rsp-note {
   overflow-wrap: anywhere;

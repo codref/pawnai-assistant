@@ -205,6 +205,10 @@ mic → openWakeWord → beep → Silero VAD → faster-whisper int8
           pawnai_recorder (same process) ── loopback API 127.0.0.1:8765 ← Obsidian plugin
 ```
 
+### Remote-first models (desktop)
+
+On the desktop, intent parsing, reply phrasing, TTS and command ASR run **remote-first** on pawn-server's stateless edge endpoints (`/v1/pawn/edge/*`, Kokoro `/v1/audio/speech`). The local Qwen / Piper / faster-whisper load only as a fallback ([`pawn_assistant/backends/`](pawn_assistant/backends/)). The design mirrors the Android app: an ordered chain per model (`backends.llm|tts|asr`), with a circuit breaker that skips a failed server for 60 s (unreachable) or 20 s (error) and then tries it again. Pick a pawn-server model per role with `backends.models.intent` / `.phrase`, and the agent's model for conversations ("parliamo") with `commands.pawn.model` (`pawn-assistant backends models` lists the ids), probe with `pawn-assistant backends check`, and force one end with `pawn-assistant ask --backend remote|local`. A standalone device sets `[local]`.
+
 WebSocket: `ws://127.0.0.1:8787/ws`, protocol 2: the client sends `{"type":"subscribe","protocol":2,"meter":"slow"|"fast"}`; the schema is [`contracts/hud-protocol.schema.json`](contracts/hud-protocol.schema.json) (`make ui-types` regenerates it and the UI's TypeScript types). Only loopback origins (plus `server.allowed_origins`) may connect or change state.
 
 ### Recorder
@@ -234,6 +238,10 @@ Or register it from the portal (**Assistants → Register → Laptop**) and past
 
 - keeps `GET /v1/devices/{id}/commands/stream` open and runs what the agent sends: **speak** (a spoken alert), **notify** (a HUD window and speech) and **timer_set** (a normal countdown). The agent's `assistant_speak` / `assistant_timer` tools pick the assistant you were last near;
 - reports presence (`active` on each wake, `idle` after `commands.device.idle_after_s`, `away` on exit).
+
+### Conversations across wakes
+
+A conversation keeps its topic after the mic goes back to the wake word (silence, "fine conversazione"). The next "parliamo" carries on where you left off ("Riprendiamo."). A registered laptop resumes its rolling session (`POST /v1/pawn/voice/session`), which pawn-server rolls over after `devices.session_idle_hours`. An unregistered one keeps its local key for `commands.pawn.session_idle_hours`. **"Nuova conversazione"**, "cambiamo argomento", "ricominciamo da capo" or "forget everything" start afresh. Full access never carries over to a new wake.
 
 ### Hand-off and phone unlock
 

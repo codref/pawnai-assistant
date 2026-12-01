@@ -103,6 +103,27 @@ def build_grammar(intents: Optional[Iterable[Intent]] = None) -> str:
     )
 
 
+def build_json_schema(intents: Optional[Iterable[Intent]] = None) -> dict[str, Any]:
+    """JSON Schema twin of :func:`build_grammar` for remote structured output.
+
+    One ``anyOf`` branch per intent: ``intent`` is a const, only that intent's
+    slots are allowed and all are optional.
+    """
+    branches = []
+    for intent in _resolve(intents):
+        props: dict[str, Any] = {"intent": {"const": intent.name}}
+        for slot, typ in intent.slots.items():
+            props[slot] = (
+                {"type": "integer", "minimum": 0, "maximum": 9999}
+                if typ == SLOT_INT
+                else {"type": "string", "maxLength": 40}
+            )
+        branches.append(
+            {"type": "object", "properties": props, "required": ["intent"], "additionalProperties": False}
+        )
+    return {"anyOf": branches} if branches else {"type": "object"}
+
+
 def _example_json(intent: str, slots: dict[str, Any], slot_order: Sequence[str]) -> str:
     out: dict[str, Any] = {"intent": intent}
     for slot in slot_order:  # registry order == grammar order

@@ -4,6 +4,7 @@ import time
 
 import numpy as np
 
+from pawn_assistant.audio import capture as capture_mod
 from pawn_assistant.audio.capture import AudioCapture
 
 
@@ -42,3 +43,25 @@ def test_carry_joins_next_block():
     cap._native.append(np.zeros(3600, dtype=np.float32))
     frame = cap.read(timeout=0.5)
     assert frame is not None and frame.size == 1280
+
+
+def test_requested_monitor_device_is_not_skipped(monkeypatch):
+    devices = [
+        {"index": 0, "name": "pipewire", "max_input_channels": 64},
+        {"index": 1, "name": "combined_io.monitor", "max_input_channels": 2},
+    ]
+
+    def query_devices(device=None, kind=None):
+        if device is None:
+            return devices
+        if isinstance(device, int):
+            return devices[device]
+        return next(d for d in devices if d["name"] == device)
+
+    monkeypatch.setattr(capture_mod.sd, "query_devices", query_devices)
+    monkeypatch.setattr(capture_mod.sd, "query_hostapis", lambda: [])
+    monkeypatch.setattr(capture_mod, "_default_input_index", lambda: 0)
+
+    assert capture_mod._candidate_indices("combined_io.monitor")[0] == 1
+    assert capture_mod._candidate_indices(1)[0] == 1
+    assert 1 not in capture_mod._candidate_indices(None)  # auto-pick still skips monitors

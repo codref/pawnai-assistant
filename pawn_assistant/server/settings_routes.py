@@ -109,6 +109,30 @@ def install_settings_routes(
             "devices": [{**d, "skip": _is_skippable(d["name"])} for d in listed],
         }
 
+    @app.get("/api/backends/models")
+    async def backend_models() -> dict:
+        """pawn-server's model catalog, to pin a model per role (intent / phrase)."""
+        from pawn_assistant.backends import EdgeError, RemoteHub
+
+        hub = RemoteHub.from_settings(config.settings)
+        picked = {
+            "intent": hub.cfg.intent_model,
+            "phrase": hub.cfg.phrase_model,
+            "conversation": hub.cfg.conversation_model,
+        }
+        if not hub.cfg.configured:
+            return {"online": False, "error": "no pawn-server configured", "picked": picked, "models": []}
+        try:
+            catalog = await asyncio.to_thread(hub.client.models)
+        except EdgeError as exc:
+            return {"online": False, "error": str(exc), "picked": picked, "models": []}
+        models = [
+            {"id": str(m.get("id") or ""), "provider": str(m.get("provider") or "")}
+            for m in catalog.get("models") or []
+            if m.get("id")
+        ]
+        return {"online": True, "default": catalog.get("default"), "picked": picked, "models": models}
+
     @app.get("/api/voices")
     async def voices(lang: Optional[str] = None) -> dict:
         from pawn_assistant.audio.voices import load_catalog

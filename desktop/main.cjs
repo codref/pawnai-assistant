@@ -186,6 +186,14 @@ async function toggleWake() {
   }
 }
 
+async function toggleAmbient(on) {
+  try {
+    await post(`/api/recorder/ambient/${on ? "enable" : "disable"}`);
+  } catch (e) {
+    notify("Ambient recording", String(e.message || e));
+  }
+}
+
 async function recorderAction(action) {
   try {
     await post(`/api/recorder/${action}`);
@@ -222,6 +230,9 @@ function buildMenu(view) {
     { label: rec ? "■ Stop recording" : "● Start recording", enabled: !!last?.recorder?.reachable, click: toggleRecording },
     { label: "Flush chunk", enabled: rec, click: () => recorderAction("flush") },
     { label: "Screenshot", enabled: rec && !!last?.recorder?.screenshots_enabled, click: () => recorderAction("screenshot") },
+    ...(last?.recorder?.ambient
+      ? [{ label: "Ambient listening", type: "checkbox", checked: !!last.recorder.ambient.enabled, click: (i) => toggleAmbient(i.checked) }]
+      : []),
     { type: "separator" },
     { label: view.paused ? "Resume wake word" : "Pause wake word", enabled: !!last?.health, click: toggleWake },
     { label: "Settings…", click: () => showMain("/settings") },
@@ -242,7 +253,7 @@ function applyView(view) {
   if (!lastView || lastView.icon !== view.icon) tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `tray-${view.icon}.png`)));
   if (!lastView || lastView.tooltip !== view.tooltip) tray.setToolTip(view.tooltip);
   // The menu depends on more than the icon: rebuild only when one of these changes.
-  const menuKey = JSON.stringify([view.recording, view.paused, view.state === "OFFLINE", !!last?.recorder?.reachable, !!last?.recorder?.screenshots_enabled, !!pillWin]);
+  const menuKey = JSON.stringify([view.recording, view.paused, view.state === "OFFLINE", !!last?.recorder?.reachable, !!last?.recorder?.screenshots_enabled, !!pillWin, last?.recorder?.ambient ? !!last.recorder.ambient.enabled : null]);
   if (!lastView || lastView.menuKey !== menuKey) tray.setContextMenu(buildMenu(view));
   lastView = { ...view, menuKey };
 }
