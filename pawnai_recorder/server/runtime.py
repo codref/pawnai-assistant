@@ -152,12 +152,17 @@ def build_ambient(config: AppConfig, session: RecordingSession, *, base_dir=None
     settings = AmbientSettings.from_mapping(raw)
     if not settings.output_dir or settings.output_dir == "ambient":
         settings.output_dir = str(config.get_output_dir() / "ambient")
+    # Chunks are written exactly like a manual take's (session.rate/file_format/
+    # chunk_size come from ``recording:``), so diarize sees the same audio.
     monitor = AmbientMonitor(
         settings,
         session,
         base_dir=base_dir,
         source=ambient_source(config, settings.source),
         notify=session._notify,
+        rate=session.rate,
+        file_format=session.file_format,
+        chunk_s=float(session.chunk_size),
     )
     session.ambient = monitor
     return monitor

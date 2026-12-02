@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useLog } from "@/stores/log";
+import AmbientEntry from "@/components/AmbientEntry.vue";
 
 const log = useLog();
 </script>
@@ -11,6 +12,7 @@ const log = useLog();
       <li v-for="e in log.entries" :key="e.id" :class="e.kind">
         <template v-if="e.icon">{{ e.icon }} </template>{{ e.text }}
         <span v-for="(s, i) in e.subs" :key="i" :class="s.cls">{{ s.text }}</span>
+        <AmbientEntry v-if="e.ambient" :cand="e.ambient" />
       </li>
     </ol>
   </section>
@@ -41,7 +43,7 @@ const log = useLog();
 .log li:first-child {
   animation: fade-in 160ms ease-out;
 }
-.log li span {
+.log li > span {
   display: block;
 }
 .meta {

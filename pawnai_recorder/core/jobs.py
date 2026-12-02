@@ -23,6 +23,11 @@ DIARIZE_MODES = (DIARIZE_PER_CHUNK, DIARIZE_END_OF_SESSION)
 # not re-run coworker item extraction after every chunk. Finalize once per
 # recording with ``session_completed``.
 ChainAgent = Union[bool, Dict[str, str]]
+
+# Optional ``queue.transcribe_diarize`` keys forwarded to pawn-diarize as-is
+# when set (manual takes and ambient sessions alike). ``backend``: nemo |
+# whisper; ``language``: Whisper language code (empty = auto-detect).
+TRANSCRIBE_PASSTHROUGH_KEYS = ("backend", "language", "chunk_duration", "store_new")
 CHAIN_AGENT_OFF: ChainAgent = False
 CHAIN_AGENT_SESSION_COMPLETED: ChainAgent = {"command": "session_completed"}
 
@@ -213,6 +218,10 @@ def build_transcribe_diarize_payload(
         "session": session,
         "device": td.get("device", "cpu"),
     }
+    for key in TRANSCRIBE_PASSTHROUGH_KEYS:
+        value = td.get(key)
+        if value is not None and value != "":
+            payload[key] = value
     if chain_agent is not None:
         payload["chain_agent"] = chain_agent
     if kind:

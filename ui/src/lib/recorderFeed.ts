@@ -3,8 +3,8 @@
 import { Notify } from "quasar";
 import type { RecStatus } from "@/stores/recorder";
 import { useRecorder, fmtClock } from "@/stores/recorder";
-import { useLog } from "@/stores/log";
-import { useHudUi } from "@/stores/ui";
+import { useLog, type LineKind } from "@/stores/log";
+import type { AmbientCandidate } from "@/api/settings";
 import { onServerMessage } from "./hud";
 
 interface RecEvent {
@@ -18,6 +18,51 @@ function notify(type: "negative" | "positive" | "info" | "warning", message: str
   } catch {
     /* Notify needs the Quasar app (absent in unit tests) */
   }
+}
+
+const candOf = (ev: RecEvent): AmbientCandidate => {
+  const { name: _n, ...c } = ev;
+  return c as unknown as AmbientCandidate;
+};
+
+/** The one-line state of an ambient conversation in the transcript (title and actions render apart). */
+export function ambientText(c: AmbientCandidate): { text: string; icon: string; kind: LineKind } {
+  const why = c.reason ? ` · ${c.reason}` : "";
+  switch (c.state) {
+    case "listening":
+      return { text: "ambient · conversation detected, listening…", icon: "◌", kind: "rec" };
+    case "checking":
+      return { text: "ambient · checking whether to keep it…", icon: "◌", kind: "rec" };
+    case "promoted":
+      return { text: `ambient · recording as ${c.label}`, icon: "◉", kind: "rec" };
+    case "rejected":
+      return { text: `ambient · will be dropped${why}`, icon: "○", kind: "rec" };
+    case "undecided":
+      return { text: `ambient · keep it?${why}`, icon: "◐", kind: "alert" };
+    case "published":
+      return { text: `ambient · ${c.label} uploaded · diarize queued`, icon: "⇪", kind: "rec" };
+    case "failed":
+      return { text: `ambient · upload failed${c.error ? ` · ${c.error}` : ""}`, icon: "⚠", kind: "fault" };
+    case "discarded":
+      return { text: "ambient · discarded", icon: "✕", kind: "note" };
+    default:
+      return { text: `ambient · ${c.state}`, icon: "◌", kind: "rec" };
+  }
+}
+
+function ambientLine(c: AmbientCandidate) {
+  if (!c.id) return;
+  const { text, icon, kind } = ambientText(c);
+  useLog().ambient(c, text, icon, kind);
+}
+
+/** Every conversation the listener reports (open, or waiting for review) has its transcript line. */
+export function syncAmbient(s: RecStatus): void {
+  const a = s.ambient;
+  if (!a) return;
+  const list = [...(a.kept ?? []), ...(a.current ? [a.current] : [])];
+  list.sort((x, y) => String(x.started_at ?? "").localeCompare(String(y.started_at ?? "")));
+  list.forEach(ambientLine);
 }
 
 export function onRecorderEvent(ev: RecEvent): void {
@@ -58,29 +103,19 @@ export function onRecorderEvent(ev: RecEvent): void {
       notify("warning", "Recorder", String(ev.message ?? ""));
       break;
     case "ambient_opened":
-      log.push("rec", "ambient: conversation detected, listening…", [], "◌");
-      useHudUi().openAmbient(); // the window shows the take is live and steers it
-      break;
     case "ambient_promoted":
-      log.push("rec", `ambient: recording “${ev.title || ev.label}” as ${ev.label}`, [], "◉");
-      useHudUi().openAmbient();
-      break;
     case "ambient_rejected":
-      log.push("rec", `ambient: not kept${ev.reason ? ` · ${ev.reason}` : ""}`, [], "○");
-      break;
     case "ambient_undecided":
-      log.push("rec", `ambient: kept for review${ev.reason ? ` · ${ev.reason}` : ""}`, [], "◐");
+    case "ambient_discarded":
+      ambientLine(candOf(ev));
       break;
     case "ambient_published":
-      log.push("rec", `ambient: ${ev.label} uploaded · diarize queued`, [], "⇪");
+      ambientLine(candOf(ev));
       notify("positive", "Conversation saved", String(ev.label ?? ""));
       break;
     case "ambient_failed":
-      log.push("fault", `ambient: ${ev.label || ev.id} upload failed${ev.error ? ` · ${ev.error}` : ""}`, [], "⚠");
+      ambientLine(candOf(ev));
       notify("negative", "Ambient upload failed", String(ev.error ?? ""));
-      break;
-    case "ambient_discarded":
-      log.push("rec", `ambient: discarded ${ev.label || ev.id}`, [], "✕");
       break;
     case "session_stopped":
       rec.stopSeq++;
@@ -98,6 +133,7 @@ export function installRecorderFeed(): void {
     if (m.op === "status") {
       const { type: _t, op: _o, ...s } = m;
       rec.setStatus(s as unknown as RecStatus);
+      syncAmbient(rec.status);
     } else if (m.op === "level" || m.op === "ambient_level") {
       const peaks = Array.isArray(m.peaks) ? (m.peaks as unknown[]).map(Number).filter(Number.isFinite) : [];
       if (m.op === "level") rec.pushLevel(Number(m.db ?? -90), peaks);
@@ -116,5 +152,7 @@ export function installRecorderFeed(): void {
 
 /** hello.recorder: the status for late clients. */
 export function applyHelloRecorder(s: unknown): void {
-  if (s && typeof s === "object") useRecorder().setStatus(s as RecStatus);
+  if (!s || typeof s !== "object") return;
+  useRecorder().setStatus(s as RecStatus);
+  syncAmbient(s as RecStatus);
 }

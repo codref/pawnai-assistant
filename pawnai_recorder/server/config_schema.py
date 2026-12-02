@@ -45,7 +45,7 @@ SCHEMA = Schema(
             F("close_gap_s", "float", 120, "Silence that ends a conversation.", apply=NS, min=10, max=1800, unit="s"),
             F("check_after_s", "float", 90, "Seconds of speech before the coherence check (and naming).", apply=NS, min=20, max=600, unit="s"),
             F("max_duration_s", "float", 10800, "Longest conversation; a new one starts after.", apply=NS, min=300, max=28800, unit="s", advanced=True),
-            F("chunk_s", "float", 120, "Seconds per local chunk file.", apply=NS, min=30, max=1800, unit="s", advanced=True),
+            F("chunk_s", "float", 0, "Seconds per chunk file. 0 = recording.chunk_size (rate, format and gain always follow recording).", apply=NS, min=0, max=1800, unit="s", advanced=True),
             F("retention_days", "float", 3, "Days rejected conversations stay on disk (promotable by hand) before they are deleted.", apply=NS, min=0, max=60, unit="d"),
             F("output_dir", "str", "", "Where ambient audio is kept. Empty = <recording.output_dir>/ambient.", apply=NS, widget="path", advanced=True),
             F("name_prefix", "str", "amb", "Session name prefix.", apply=NS, advanced=True),
@@ -71,6 +71,8 @@ SCHEMA = Schema(
             F("threshold", "float", 0.2, "Speaker-change sensitivity (lower = more segments).", apply=NS, min=0, max=1, step=0.01),
             F("cross_file_threshold", "float", 0.2, "Speaker matching across chunks.", apply=NS, min=0, max=1, step=0.01),
             F("device", "enum", "cpu", "Inference device on the worker.", apply=NS, options=("cpu", "cuda", "mps")),
+            F("backend", "enum", "", "Transcription backend on the worker. Empty = the worker default (nemo).", apply=NS, options=("", "nemo", "whisper")),
+            F("language", "str", "", "Language code for Whisper (e.g. it, en). Empty = auto-detect. Ignored by nemo.", apply=NS),
         )),
         Section("queue.analyze", "Analyze", group="Upload", help="Published once per session after all chunks are uploaded.", fields=(
             F("mode", "enum", "summary", "Analysis mode.", apply=NS, options=("summary", "action-items", "transcript", "qa"), free=True),

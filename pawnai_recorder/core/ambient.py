@@ -16,7 +16,13 @@ Coherent candidates are **promoted** under a proposed name
 (``amb-<yymmdd-HHMM>-<slug>``); nothing leaves the machine until the candidate
 closes, so rename / discard are free until then. On close the chunks are
 uploaded and one ``transcribe-diarize`` is published with ``kind: ambient``
-and ``chain_agent: false`` (diarization only, no item extraction).
+and the same parameters as a manual take: ``queue.transcribe_diarize`` (every
+key, see :func:`build_transcribe_diarize_payload`) and the closing
+``chain_agent: {command: session_completed}`` (pawn-server skips item
+extraction for ambient sessions but still resolves speakers). Chunks are
+written like a manual take's: ``recording.rate``, ``recording.file_extension``,
+``recording.chunk_size`` and the session gain; VAD and the coherence check run
+on a 16 kHz copy.
 
 Rejected / undecided candidates stay in ``output_dir`` (one JSON sidecar per
 candidate next to its chunks) and can be promoted by hand; they are purged
@@ -43,12 +49,13 @@ from typing import Any, Callable, Deque, Dict, List, Optional
 import numpy as np
 from loguru import logger
 
-from .jobs import CHAIN_AGENT_OFF, build_transcribe_diarize_payload
+from .jobs import CHAIN_AGENT_SESSION_COMPLETED, build_transcribe_diarize_payload
 from .processing import WAVE_BINS_PER_SEC, LevelTrace
 
-RATE = 16_000
+RATE = 16_000  # VAD / coherence-check rate (Silero, edge ASR)
 FRAME = 640  # 40 ms @ 16 kHz (Silero frame)
 FRAME_S = FRAME / RATE
+SOUNDFILE_FORMATS = {"flac": "FLAC", "wav": "WAV", "ogg": "OGG", "mp3": "MP3"}
 KIND = "ambient"
 
 # Candidate states
@@ -84,7 +91,7 @@ class AmbientSettings:
     check_after_s: float = 90.0  # speech seconds before the coherence check
     check_max_audio_s: float = 180.0  # audio handed to the checker
     min_close_speech_s: float = 20.0  # closed before the check with less speech = rejected, no check
-    chunk_s: float = 120.0
+    chunk_s: float = 0.0  # 0 = recording.chunk_size (same chunks as a manual take)
     output_dir: str = ""  # "" = <recording.output_dir>/ambient
     retention_days: float = 3.0
     name_prefix: str = "amb"
@@ -126,8 +133,9 @@ class SegEvent:
 class Segmenter:
     """Frame-driven VAD grouping. Pure: no I/O, no clock (frames are the clock)."""
 
-    def __init__(self, s: AmbientSettings) -> None:
+    def __init__(self, s: AmbientSettings, rate: int = RATE) -> None:
         self.s = s
+        self.rate = rate
         self._pre: Deque[np.ndarray] = deque(maxlen=max(1, int(s.pre_roll_s / FRAME_S)))
         self._window: Deque[bool] = deque(maxlen=max(1, int(s.open_window_s / FRAME_S)))
         self._window_speech = 0
@@ -169,7 +177,7 @@ class Segmenter:
         self.open = True
         self._checked = False
         pre = np.concatenate(list(self._pre))
-        self.duration_s = len(pre) / RATE
+        self.duration_s = len(pre) / self.rate
         self.speech_s = self._window_speech * FRAME_S
         self._pre.clear()
         self._window.clear()
@@ -319,8 +327,20 @@ class AmbientMonitor:
         busy: Optional[Callable[[], bool]] = None,
         source: Optional[str] = None,
         notify: Optional[Callable[[], None]] = None,
+        rate: int = RATE,
+        file_format: str = "flac",
+        chunk_s: Optional[float] = None,
     ) -> None:
         self.s = settings
+        # Same audio as a manual take: recording.rate / file_extension / chunk_size.
+        self.rate = int(rate) or RATE
+        self.frame = max(1, int(round(self.rate * FRAME_S)))  # 40 ms at the capture rate
+        fmt = str(file_format or "flac").lower().lstrip(".")
+        if fmt not in SOUNDFILE_FORMATS:
+            logger.warning(f"ambient: unsupported file format {fmt!r}, writing flac")
+            fmt = "flac"
+        self.file_format = fmt
+        self.chunk_s = float(settings.chunk_s or chunk_s or 120.0)
         self.session = session
         out = Path(settings.output_dir).expanduser()
         if not out.is_absolute() and base_dir is not None:
@@ -331,7 +351,7 @@ class AmbientMonitor:
         self.source = source or settings.source or "@DEFAULT_SOURCE@"
         self._vad = vad
         self._notify_cb = notify
-        self.seg = Segmenter(settings)
+        self.seg = Segmenter(settings, self.rate)
         self._lock = threading.RLock()
         self.candidates: Dict[str, Candidate] = {}
         self.current: Optional[Candidate] = None
@@ -412,7 +432,7 @@ class AmbientMonitor:
         """Fold 40 ms frames into WAVE_BINS_PER_SEC peak bins on :attr:`level_trace`."""
         self._meter_buf.append(frame)
         self._meter_n += len(frame)
-        per_bin = RATE // WAVE_BINS_PER_SEC
+        per_bin = self.rate // WAVE_BINS_PER_SEC
         if self._meter_n < per_bin:
             return
         audio = np.concatenate(self._meter_buf)
@@ -557,12 +577,12 @@ class AmbientMonitor:
         self._restart.clear()
         cmd = [
             "parec", f"--device={self.source}", "--format=s16le",
-            f"--rate={RATE}", "--channels=1", "--latency-msec=80",
+            f"--rate={self.rate}", "--channels=1", "--latency-msec=80",
         ]
         self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         stdout = self._proc.stdout
         assert stdout is not None
-        nbytes = FRAME * 2
+        nbytes = self.frame * 2
         if self.error:
             self.error = None
             self._notify()
@@ -587,7 +607,7 @@ class AmbientMonitor:
             self._proc = None
 
     def process_frame(self, frame: np.ndarray, vad: Optional[VadFn] = None) -> None:
-        """One 40 ms int16 frame (public for tests)."""
+        """One 40 ms int16 frame at :attr:`rate` (public for tests)."""
         pause = self._pause_reason()
         with self._lock:
             if pause != self.paused_reason:
@@ -602,7 +622,7 @@ class AmbientMonitor:
             if pause is not None:
                 return
             fn = vad or self._vad
-            prob = fn(frame) if fn is not None else 0.0
+            prob = fn(to_vad_rate(frame, self.rate)) if fn is not None else 0.0
             self._handle(self.seg.feed(frame, prob >= self.s.vad_threshold))
 
     def _pause_reason(self) -> Optional[str]:
@@ -647,7 +667,7 @@ class AmbientMonitor:
         cand = self.current
         if cand is None or cand.state == DISCARDED:
             return
-        secs = len(audio) / RATE
+        secs = len(audio) / self.rate
         cand.duration_s = round(self.seg.duration_s, 1)
         cand.speech_s = round(self.seg.speech_s, 1)
         if self._check_audio_s < self.s.check_max_audio_s:
@@ -655,7 +675,7 @@ class AmbientMonitor:
             self._check_audio_s += secs
         self._buf.append(audio)
         self._buf_s += secs
-        if self._buf_s >= self.s.chunk_s:
+        if self._buf_s >= self.chunk_s:
             self._flush_chunk(cand)
 
     def _flush_chunk(self, cand: Candidate) -> None:
@@ -666,9 +686,15 @@ class AmbientMonitor:
         audio = np.concatenate(self._buf)
         self._buf, self._buf_s = [], 0.0
         self._chunk_index += 1
-        path = self.output_dir / f"{cand.id}_{self._chunk_index:02}.flac"
+        path = self.output_dir / f"{cand.id}_{self._chunk_index:02}.{self.file_format}"
+        data = audio.astype(np.float32) / 32768.0
+        gain = float(getattr(self.session, "gain", 1.0) or 1.0)
+        if gain != 1.0:  # same as a manual take (session gain, clipped)
+            data = np.clip(data * gain, -1.0, 32767 / 32768.0)
         try:
-            sf.write(str(path), audio.astype(np.float32) / 32768.0, RATE, subtype="PCM_16")
+            fmt = SOUNDFILE_FORMATS[self.file_format]
+            subtype = None if fmt in ("OGG", "MP3") else "PCM_16"
+            sf.write(str(path), data, self.rate, format=fmt, subtype=subtype)
             cand.chunks.append(str(path))
             self._save(cand)
         except Exception as exc:  # noqa: BLE001
@@ -717,7 +743,7 @@ class AmbientMonitor:
             return
         audio = np.concatenate(self._check_audio) if self._check_audio else None
         if audio is None:
-            audio = _read_chunks(cand.chunks, self.s.check_max_audio_s)
+            audio = _read_chunks(cand.chunks, self.s.check_max_audio_s, self.rate)
         if audio is None or not audio.size:
             cand.state = REJECTED
             cand.reason = "no audio"
@@ -734,7 +760,8 @@ class AmbientMonitor:
     def _run_check(self, cand: Candidate, audio: np.ndarray) -> None:
         checker = self.checker
         try:
-            result = checker(audio.astype(np.float32) / 32768.0, RATE) if checker else {}
+            audio16 = to_vad_rate(audio, self.rate)
+            result = checker(audio16.astype(np.float32) / 32768.0, RATE) if checker else {}
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"ambient: check failed for {cand.id}: {exc}")
             result = {"coherent": None, "reason": f"check failed: {exc}"}
@@ -785,9 +812,12 @@ class AmbientMonitor:
             bucket = getattr(uploader, "bucket", "")
             uris = [f"s3://{bucket}/{k}" if bucket else k for k in keys]
             td = (getattr(self.session, "queue_job_config", None) or {}).get("transcribe_diarize") or {}
+            # Same job as a manual take's closing message: every transcribe_diarize
+            # key, and session_completed so the server resolves speakers (it skips
+            # item extraction for kind: ambient).
             payload = build_transcribe_diarize_payload(
                 session=label, audio_paths=uris, transcribe_config=td,
-                chain_agent=CHAIN_AGENT_OFF, kind=KIND,
+                chain_agent=CHAIN_AGENT_SESSION_COMPLETED, kind=KIND,
             )
             producer.publish(payload)
             with self._lock:
@@ -814,7 +844,7 @@ class AmbientMonitor:
             started = _parse_iso(cand.started_at)
             rec.write_session_start(
                 session_id=cand.id, conversation_id=None, device_id=None, device_name=self.source,
-                sample_rate=RATE, channels=1, format="flac", started_at=started,
+                sample_rate=self.rate, channels=1, format=self.file_format, started_at=started,
                 session_label=cand.label, kind=KIND,
             )
             for i, (path, key) in enumerate(zip(cand.chunks, keys), start=1):
@@ -930,7 +960,24 @@ def _duration(path: str) -> float:
         return 0.0
 
 
-def _read_chunks(paths: List[str], max_s: float) -> Optional[np.ndarray]:
+def to_vad_rate(audio: np.ndarray, rate: int) -> np.ndarray:
+    """int16 *audio* at *rate* resampled to :data:`RATE` (unchanged when equal)."""
+    if rate == RATE or not audio.size:
+        return audio
+    try:
+        from math import gcd
+
+        from scipy.signal import resample_poly
+
+        g = gcd(RATE, rate)
+        out = resample_poly(audio.astype(np.float32), RATE // g, rate // g)
+    except ImportError:
+        n = max(1, int(round(len(audio) * RATE / rate)))
+        out = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio.astype(np.float32))
+    return np.clip(np.round(out), -32768, 32767).astype(np.int16)
+
+
+def _read_chunks(paths: List[str], max_s: float, rate: int = RATE) -> Optional[np.ndarray]:
     import soundfile as sf
 
     out: List[np.ndarray] = []
@@ -942,14 +989,14 @@ def _read_chunks(paths: List[str], max_s: float) -> Optional[np.ndarray]:
             continue
         out.append(np.asarray(data).reshape(-1))
         total += len(out[-1])
-        if total >= max_s * RATE:
+        if total >= max_s * rate:
             break
     if not out:
         return None
-    return np.concatenate(out)[: int(max_s * RATE)]
+    return np.concatenate(out)[: int(max_s * rate)]
 
 
 __all__ = [
     "AmbientMonitor", "AmbientSettings", "Candidate", "KIND", "Segmenter", "clean_label",
-    "default_vad", "proposed_label", "slugify",
+    "default_vad", "proposed_label", "slugify", "to_vad_rate",
 ]

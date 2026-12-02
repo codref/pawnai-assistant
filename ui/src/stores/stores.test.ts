@@ -162,3 +162,56 @@ describe("ambient window", () => {
     expect(wm.get(AMBIENT)?.closing ?? true).toBe(true);
   });
 });
+
+describe("ambient in the transcript", () => {
+  const cand = (id: string, state: string, started: string) => ({
+    id,
+    state,
+    label: `amb-${id}`,
+    title: "",
+    reason: "",
+    started_at: started,
+    closed: false,
+    speech_s: 30,
+    duration_s: 40,
+  });
+
+  it("keeps one line per conversation, updated in place by its events", async () => {
+    const { onRecorderEvent } = await import("@/lib/recorderFeed");
+    const log = useLog();
+    const t = new Date().toISOString();
+    onRecorderEvent({ name: "ambient_opened", ...cand("a", "listening", t) });
+    log.push("utt", "ciao");
+    onRecorderEvent({ name: "ambient_undecided", ...cand("a", "undecided", t), reason: "unsure" });
+    const lines = log.entries.filter((e) => e.ambient?.id === "a");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].ambient?.state).toBe("undecided");
+    expect(lines[0].text).toContain("keep it?");
+    expect(log.entries[0].text).toBe("ciao"); // stays at its place in the timeline
+  });
+
+  it("never evicts a conversation that waits for a decision", () => {
+    const log = useLog();
+    log.ambient(cand("b", "undecided", new Date().toISOString()), "keep it?");
+    for (let i = 0; i < LOG_MAX + 5; i++) log.push("note", `n${i}`);
+    expect(log.entries).toHaveLength(LOG_MAX);
+    expect(log.entries.some((e) => e.ambient?.id === "b")).toBe(true);
+  });
+
+  it("seeds the backlog from the status, oldest first, in time order", async () => {
+    const { syncAmbient } = await import("@/lib/recorderFeed");
+    const log = useLog();
+    log.push("utt", "now");
+    syncAmbient({
+      reachable: true,
+      recording: false,
+      ambient: {
+        enabled: true,
+        checker: true,
+        current: cand("cur", "listening", new Date(Date.now() - 60_000).toISOString()),
+        kept: [cand("old", "rejected", new Date(Date.now() - 3_600_000).toISOString())],
+      },
+    });
+    expect(log.entries.map((e) => e.ambient?.id ?? e.text)).toEqual(["now", "cur", "old"]);
+  });
+});

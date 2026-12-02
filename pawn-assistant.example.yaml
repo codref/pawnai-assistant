@@ -318,6 +318,10 @@ recorder:
       threshold: 0.2              # speaker-change sensitivity (lower = more segments)
       cross_file_threshold: 0.2   # speaker matching across chunks
       device: cpu                 # cpu | cuda | mps (on the worker)
+      # backend: whisper          # nemo (worker default) | whisper
+      # language: it              # Whisper only; empty = auto-detect
+      # Ambient sessions publish with these same keys and write chunks with
+      # recording.rate / file_extension / chunk_size.
     # Published once per take after all chunks are uploaded; omit to skip.
     analyze:
       mode: summary   # summary | action-items | transcript | qa

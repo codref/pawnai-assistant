@@ -2,7 +2,7 @@
 // AMBIENT: what the always-on listener is doing right now, and the controls to
 // steer it — keep the open conversation (so the checker cannot trash it), cut it
 // here and send it (jump to the next call), switch the source (call audio ↔ room
-// mic), and review conversations that were not kept.
+// mic). Conversations to review live in the transcript (AmbientEntry).
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { recorderApi, type AmbientCandidate, type AmbientSource } from "@/api/settings";
 import { errorText } from "@/api/http";
@@ -136,9 +136,6 @@ function rename() {
 }
 function toggle(on: boolean) {
   void run(() => recorderApi.ambient(on));
-}
-function review(c: AmbientCandidate, action: "promote" | "discard") {
-  void run(() => recorderApi.candidate(c.id, action));
 }
 
 // ------------------------------------------------------------------ input monitor
@@ -342,19 +339,9 @@ function setSource(source: string) {
 
     <div v-if="error" class="ap-err">{{ error }}</div>
 
-    <details v-if="kept.length" class="ap-kept">
-      <summary>{{ kept.length }} kept for review</summary>
-      <ul>
-        <li v-for="c in kept" :key="c.id">
-          <span class="ap-k-meta">
-            <b>{{ c.title || c.label || c.id }}</b>
-            <small>{{ when(c.started_at) }} · {{ mins(c.speech_s) }} · {{ c.reason || VERDICT[c.state] || c.state }}</small>
-          </span>
-          <button type="button" class="hud-btn" :disabled="busy" @click="review(c, 'promote')">Keep</button>
-          <button type="button" class="hud-btn danger" :disabled="busy" @click="review(c, 'discard')">Delete</button>
-        </li>
-      </ul>
-    </details>
+    <div v-if="kept.length" class="ap-meta">
+      {{ kept.length }} conversation{{ kept.length > 1 ? "s" : "" }} to review in the transcript.
+    </div>
   </div>
 </template>
 
@@ -466,40 +453,5 @@ function setSource(source: string) {
 .ap-err {
   font-size: 0.72rem;
   color: var(--fault);
-}
-.ap-kept summary {
-  cursor: pointer;
-  font-size: 0.7rem;
-  color: var(--muted);
-  letter-spacing: 0.08em;
-}
-.ap-kept ul {
-  list-style: none;
-  margin: 0.4rem 0 0;
-  padding: 0;
-  display: grid;
-  gap: 0.3rem;
-  max-height: 10rem;
-  overflow-y: auto;
-}
-.ap-kept li {
-  display: flex;
-  gap: 0.4rem;
-  align-items: center;
-}
-.ap-k-meta {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  font-size: 0.7rem;
-}
-.ap-k-meta b,
-.ap-k-meta small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ap-k-meta small {
-  color: var(--muted);
 }
 </style>

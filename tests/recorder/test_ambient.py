@@ -208,7 +208,9 @@ def test_coherent_conversation_is_promoted_then_published_on_close(tmp_path):
     assert len(pub) == 1
     msg = pub[0]
     assert msg["command"] == "transcribe-diarize" and msg["kind"] == "ambient"
-    assert msg["chain_agent"] is False and msg["session"] == cand.label and msg["threshold"] == 0.3
+    # Same closing chain as a manual take (the server skips items for kind: ambient).
+    assert msg["chain_agent"] == {"command": "session_completed"}
+    assert msg["session"] == cand.label and msg["threshold"] == 0.3
     assert all(u.startswith("s3://bkt/conversations/" + cand.label) for u in msg["audio_paths"])
     assert len(msg["audio_paths"]) == len(cand.chunks) >= 2
     sidecar = json.loads((tmp_path / "amb" / f"{cand.id}.json").read_text())
@@ -557,3 +559,48 @@ def test_service_meter_route_and_ambient_level_events(tmp_path):
 
     svc.handle("POST", "/ambient/meter", {"on": False})
     assert mon.meter is False
+
+
+def test_payload_forwards_optional_transcribe_keys():
+    td = {"threshold": 0.3, "mode": "per_chunk", "backend": "whisper", "language": "it", "device": "cuda"}
+    p = build_transcribe_diarize_payload("s", ["s3://b/k"], td)
+    assert p["backend"] == "whisper" and p["language"] == "it" and p["device"] == "cuda"
+    assert "mode" not in p
+    p = build_transcribe_diarize_payload("s", ["s3://b/k"], {"backend": "", "language": None})
+    assert "backend" not in p and "language" not in p
+
+
+def test_chunks_follow_recording_rate_format_and_gain(tmp_path):
+    import soundfile as sf
+
+    seen: list = []
+
+    def checker(audio, sr):
+        seen.append((sr, len(audio)))
+        return {"coherent": True, "slug": "x"}
+
+    session = FakeSession()
+    session.gain = 2.0
+    session.queue_job_config = {"transcribe_diarize": {"threshold": 0.3, "backend": "whisper", "language": "it"}}
+    mon = AmbientMonitor(
+        fast_settings(output_dir=str(tmp_path / "amb"), chunk_s=0.0), session, vad=vad, checker=checker,
+        rate=48000, file_format="wav", chunk_s=2.0,
+    )
+    session.ambient = mon
+    assert mon.frame == 1920 and mon.chunk_s == 2.0
+    loud = np.full(mon.frame, 3000, dtype=np.int16)
+    quiet = np.zeros(mon.frame, dtype=np.int16)
+    run(mon, loud, 6)
+    cand = only(mon)
+    wait_for(lambda: cand.state == "promoted")
+    assert seen and seen[0][0] == 16000  # the checker always gets 16 kHz
+    run(mon, quiet, 3.2)
+    wait_for(lambda: cand.state == "published")
+    first = cand.chunks[0]
+    assert first.endswith(".wav")
+    info = sf.info(first)
+    assert info.samplerate == 48000 and info.channels == 1 and info.subtype == "PCM_16"
+    data, _ = sf.read(first, dtype="int16")
+    assert int(np.abs(data).max()) == 6000  # session gain applied, like a manual take
+    msg = session.queue_producer.published[0]
+    assert msg["backend"] == "whisper" and msg["language"] == "it"

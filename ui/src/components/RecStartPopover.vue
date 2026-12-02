@@ -4,7 +4,6 @@
 import { computed, onMounted, ref } from "vue";
 import {
   recorderApi,
-  type CandidateAction,
   type CombinedAction,
   type CombinedStatus,
   type RecStartOptions,
@@ -45,15 +44,6 @@ async function toggleAmbient(on: boolean) {
     error.value = errorText(e);
   } finally {
     ambientBusy.value = false;
-  }
-}
-
-async function candidate(id: string, action: CandidateAction) {
-  error.value = "";
-  try {
-    await recorderApi.candidate(id, action);
-  } catch (e) {
-    error.value = errorText(e);
   }
 }
 
@@ -255,13 +245,9 @@ async function sink(action: CombinedAction) {
             Window
           </button>
         </div>
-        <ul v-if="ambient.kept.length" class="rsp-kept">
-          <li v-for="c in ambient.kept" :key="c.id">
-            <span class="rsp-k" :title="c.reason">{{ c.title || c.label || c.id }} · {{ Math.round(c.speech_s / 60) }}m</span>
-            <button type="button" class="hud-btn" @click="candidate(c.id, 'promote')">Keep</button>
-            <button type="button" class="hud-btn danger" @click="candidate(c.id, 'discard')">Delete</button>
-          </li>
-        </ul>
+        <div v-if="ambient.kept.length" class="rsp-dim rsp-note">
+          {{ ambient.kept.length }} conversation{{ ambient.kept.length > 1 ? "s" : "" }} to review in the transcript
+        </div>
       </div>
     </template>
 
@@ -328,28 +314,6 @@ async function sink(action: CombinedAction) {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
-}
-.rsp-kept {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 0.25rem;
-  max-height: 8rem;
-  overflow-y: auto;
-}
-.rsp-kept li {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-.rsp-k {
-  flex: 1;
-  min-width: 0;
-  font-size: 0.75rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .rsp-note {
   overflow-wrap: anywhere;
