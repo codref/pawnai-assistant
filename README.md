@@ -237,7 +237,14 @@ pawn-assistant device forget                     # revoke + delete device.json
 Or register it from the portal (**Assistants → Register → Laptop**) and paste the snippet it shows (`--device-id … --device-token …`). The identity is stored in `~/.local/state/pawn-assistant/device.json` (0600). Once registered, `serve`:
 
 - keeps `GET /v1/devices/{id}/commands/stream` open and runs what the agent sends: **speak** (a spoken alert), **notify** (a HUD window and speech) and **timer_set** (a normal countdown). The agent's `assistant_speak` / `assistant_timer` tools pick the assistant you were last near;
-- reports presence (`active` on each wake, `idle` after `commands.device.idle_after_s`, `away` on exit).
+- reports presence (`active` on each wake, `idle` after `commands.device.idle_after_s`, `away` on exit);
+- runs **browse_read / browse_act / browse_run** in your desktop browser when you lend it to Pawn (below).
+
+### Lend my browser to Pawn
+
+With [OpenCode Browse](docs/BROWSE.md) installed (`browse` CLI + Chromium extension + relay), Pawn can read and act in **its own tabs** of your desktop browser, with your logins ("open example.com in my browser"; the agent passes `--device my-browser`). It is **off by default**: turn on the **Lend my browser to Pawn** module in the HUD (MODULES); the switch is persisted. The browse tools are advertised to pawn-server only while that switch is on *and* `browse status --json` says connected (re-checked every minute and on every toggle).
+
+The laptop enforces the rules itself: only tabs it opened for Pawn, a non-empty `allowed_origins` on every open, your `deny_hosts` / `allow_hosts`, a HUD prompt (Allow / Allow on this site / Deny; 25 s → deny) before every click, fill, type, press or select outside `trusted_hosts`, never typing into password fields, and recipes (`browse_run`) only after you approve their hash once — stored in `~/.config/pawn-assistant/approved-recipes.json`. Settings: `commands.browse` in the YAML. Details: [docs/BROWSE.md](docs/BROWSE.md).
 
 ### Conversations across wakes
 

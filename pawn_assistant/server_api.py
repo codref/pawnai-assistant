@@ -169,6 +169,8 @@ def register_device(server_url: str, shared_token: str, name: str) -> DeviceIden
 
 #: Live tools the Linux assistant runs (see the device plugin).
 DESKTOP_CAPABILITIES = ("speak", "notify", "timer_set")
+#: Added while "Lend my browser to Pawn" is on and Browse is connected.
+BROWSE_CAPABILITIES = ("browse_read", "browse_act", "browse_run")
 
 
 class DeviceClient:
@@ -226,6 +228,10 @@ class DeviceClient:
                 return False
             raise
         return True
+
+    def recipe(self, slug: str) -> dict[str, Any]:
+        """A stored browse recipe for ``browse_run`` (``{slug, name, sha256, start_url, ...}``)."""
+        return self._call("GET", f"{self.base}/recipes/{urllib.parse.quote(slug, safe='')}")
 
     def stream(self, *, read_timeout_s: float = 60.0) -> Iterator[tuple[str, dict]]:
         """``(event, data)`` from the command stream until the server closes it.
