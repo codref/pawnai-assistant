@@ -1,0 +1,28 @@
+{
+  "rule": "sha256 hex of json.dumps({'script': script.strip(), 'start_url': start_url, 'origins': sorted(origins), 'read_only': bool(read_only)}, sort_keys=True) encoded as UTF-8 (Python json defaults: separators ', ' and ': ', ensure_ascii=True)",
+  "forbidden_in_script": [
+    "context.",
+    "context[",
+    "newPage",
+    "browse.",
+    "browser.",
+    "files.",
+    "handoff(",
+    "demonstrate(",
+    "network.",
+    "pageConsole",
+    "webmcp",
+    "require(",
+    "import("
+  ],
+  "recipe_endpoint": "GET /v1/devices/{device_id}/recipes/{slug} -> {slug, name, sha256, start_url, origins, read_only, id_field, steps, script}",
+  "vector": {
+    "script": "return await page.$$eval('tr.athing', rs => rs.map(tr => ({id: tr.id})));",
+    "start_url": "https://news.ycombinator.com/",
+    "origins": [
+      "news.ycombinator.com"
+    ],
+    "read_only": true,
+    "sha256": "52f8caa9380549a895e87666346e77667f9e14dc58aecb3ee7747e20e36a0e77"
+  }
+}

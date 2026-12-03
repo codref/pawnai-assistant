@@ -8,7 +8,11 @@ YAML ``commands.device`` block names an identity), this plugin:
   ``timer_set`` (a normal countdown through the timer plugin); results are
   posted back so the agent's tool call returns;
 * reports presence: ``active`` on each wake/turn, ``idle`` after
-  ``idle_after_s``, ``away`` on shutdown, plus a heartbeat.
+  ``idle_after_s``, ``away`` on shutdown, plus a heartbeat;
+* hands ``browse_read`` / ``browse_act`` / ``browse_run`` to the ``browse``
+  plugin ("Lend my browser to Pawn") and advertises those tools only while
+  that plugin is on and Browse is connected (re-checked every
+  ``capabilities_s`` and on every module toggle).
 
 pawn-server then routes ``assistant_speak`` / ``assistant_timer`` to whichever
 assistant (laptop or phone) the user was last near. Protocol: pawnai
@@ -17,6 +21,7 @@ assistant (laptop or phone) the user was last near. Protocol: pawnai
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -30,6 +35,8 @@ logger = logging.getLogger(__name__)
 SPEAK_INTENT = "device.speak"
 NOTIFY_INTENT = "device.notify"
 _WAKE_STATES = {"AWAKE", "LISTEN", "THINK", "SPEAK"}
+BROWSE_TOOLS = ("browse_read", "browse_act", "browse_run")
+RESULT_MAX_BYTES = 200_000
 
 
 def parse_expiry(raw: Any) -> Optional[float]:
@@ -48,7 +55,7 @@ def parse_expiry(raw: Any) -> Optional[float]:
 class DeviceCommand(Command):
     name = "device"
     title = "pawn-server link"
-    description = "Registered assistant: runs pawn-server commands (speak, notify, timer) and reports presence."
+    description = "Registered assistant: runs pawn-server commands (speak, notify, timer, browse) and reports presence."
     order = 90
 
     def __init__(self) -> None:
@@ -63,6 +70,12 @@ class DeviceCommand(Command):
         self.last_wake_at: Optional[float] = None
         self.reported = ""
         self.connected = False
+        self.advertised: Optional[list[str]] = None  # capabilities last sent with PUT
+        self._caps_checked = -1e9
+        # Browse commands may wait on a HUD prompt: run them off the stream thread.
+        self.spawn: Callable[[Callable[[], Any]], None] = lambda fn: threading.Thread(
+            target=fn, name="pawn-device-browse", daemon=True
+        ).start()
 
     # ------------------------------------------------------------------ config
 
@@ -74,6 +87,10 @@ class DeviceCommand(Command):
     def heartbeat_s(self) -> float:
         return float(self.config.get("heartbeat_s") or 120.0)
 
+    @property
+    def capabilities_s(self) -> float:
+        return float(self.config.get("capabilities_s") or 60.0)
+
     def setup(self, ctx: CommandContext) -> None:
         if self.config.get("enabled") is False:
             return
@@ -84,6 +101,8 @@ class DeviceCommand(Command):
             logger.info("device: not registered with pawn-server (pawn-assistant device register)")
             return
         self.client = DeviceClient(ident)
+        if ctx.registry is not None:
+            ctx.registry.add_listener(self._on_modules_changed)
         if self.config.get("start_threads", True):
             self.start()
 
@@ -128,13 +147,59 @@ class DeviceCommand(Command):
         self.reported = state
         return True
 
+    # ------------------------------------------------------------------ capabilities
+
+    def browse(self) -> Any:
+        """The ``browse`` plugin when the user lends the browser to Pawn, else None."""
+        reg = self.ctx.registry if self.ctx else None
+        if reg is None or not reg.is_enabled("browse"):
+            return None
+        return reg.get("browse")
+
+    def capabilities(self) -> list[str]:
+        from pawn_assistant.server_api import BROWSE_CAPABILITIES, DESKTOP_CAPABILITIES
+
+        caps = list(DESKTOP_CAPABILITIES)
+        browse = self.browse()
+        try:
+            if browse is not None and browse.available():
+                caps += list(BROWSE_CAPABILITIES)
+        except Exception:  # noqa: BLE001
+            logger.exception("device: browse availability check failed")
+        return caps
+
+    def sync_capabilities(self, *, force: bool = False) -> bool:
+        """PUT the capability list when it changed. True when sent."""
+        if self.client is None:
+            return False
+        self._caps_checked = self.mono()
+        caps = self.capabilities()
+        if caps == self.advertised and not force:
+            return False
+        try:
+            self.client.update(capabilities=caps)
+        except Exception as exc:  # noqa: BLE001 — server down; next check retries
+            logger.debug("device: capabilities update failed: %s", exc)
+            return False
+        logger.info("device: advertising %s", ", ".join(caps))
+        self.advertised = caps
+        return True
+
+    def _on_modules_changed(self) -> None:
+        self._caps_checked = -1e9  # re-check on the next presence tick
+        self._kick.set()
+
     def _presence_loop(self) -> None:
         self.report_presence()
         while not self._stop.is_set():
+            if self.mono() - self._caps_checked >= self.capabilities_s:
+                self.sync_capabilities()
             self._kick.wait(timeout=min(self.heartbeat_s, 30.0))
             self._kick.clear()
             if self._stop.is_set():
                 break
+            if self.mono() - self._caps_checked >= self.capabilities_s:
+                self.sync_capabilities()
             state = self.presence_state()
             due = self.mono() - getattr(self, "_last_beat", 0.0) >= self.heartbeat_s
             if state != self.reported or due:
@@ -158,7 +223,7 @@ class DeviceCommand(Command):
                         backoff = 2.0
                     elif event == "cmd":
                         for cmd in data.get("commands") or []:
-                            self.run(cmd)
+                            self.dispatch(cmd)
             except ServerError as exc:
                 if exc.status in (401, 403, 404):
                     logger.warning("device: pawn-server rejected this device (%s); re-register it", exc)
@@ -175,8 +240,15 @@ class DeviceCommand(Command):
     def drain(self) -> int:
         cmds = self.client.pending()
         for cmd in cmds:
-            self.run(cmd)
+            self.dispatch(cmd)
         return len(cmds)
+
+    def dispatch(self, cmd: dict[str, Any]) -> None:
+        """Browse commands in a worker (they may wait on the user); the rest inline."""
+        if str(cmd.get("tool") or "") in BROWSE_TOOLS:
+            self.spawn(lambda: self.run(cmd))
+        else:
+            self.run(cmd)
 
     def run(self, cmd: dict[str, Any]) -> str:
         """Run one command and post its result. Returns the status sent."""
@@ -190,6 +262,9 @@ class DeviceCommand(Command):
         except Exception as exc:  # noqa: BLE001
             logger.exception("device: %s failed", cmd.get("tool"))
             status, result, message = "error", {}, str(exc)[:300]
+        if len(json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")) > RESULT_MAX_BYTES:
+            op = result.get("op") if isinstance(result, dict) else None
+            status, result, message = "error", {"op": op, "code": "too_large"}, "result over 200 kB"
         try:
             self.client.post_result(cid, status, result, message)
         except Exception as exc:  # noqa: BLE001
@@ -200,6 +275,13 @@ class DeviceCommand(Command):
         ctx = self.ctx
         if ctx is None:
             return "error", {}, "assistant not ready"
+        if tool in BROWSE_TOOLS:
+            op = str(args.get("op") or ("run" if tool == "browse_run" else ""))
+            browse = self.browse()
+            if browse is None:
+                return "denied", {"op": op, "code": "user_denied"}, "the user has not lent this browser to Pawn"
+            fetch = self.client.recipe if self.client is not None and hasattr(self.client, "recipe") else None
+            return browse.handle(tool, args, fetch_recipe=fetch)
         if tool == "speak":
             text = str(args.get("text") or "").strip()
             if not text:

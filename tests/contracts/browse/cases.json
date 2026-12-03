@@ -1,0 +1,263 @@
+{
+  "about": "Browse device commands (pawnai docs/BROWSE.md). Canonical copy lives in pawnai/contracts/browse; scripts/sync-contracts.sh copies it. Never edit the copies. Every 'args' below is exactly what the device receives (already validated by the server); 'result' is what the device posts back with status ok.",
+  "transport": {
+    "receive": "GET /v1/devices/{device_id}/commands/stream (SSE, event: cmd, data {commands: [...]}) or GET .../commands/pending",
+    "answer": "POST /v1/devices/{device_id}/commands/{command_id}/result {status: ok|denied|error, result: {...}, message: '...'}",
+    "auth": "Authorization: Bearer <device_token>",
+    "result_max_bytes": 200000,
+    "capabilities": "advertise browse_read, browse_act, browse_run in PUT /v1/devices/{id} {capabilities: [...]} only while Browse is connected and the user lets Pawn use the browser"
+  },
+  "error_codes": {
+    "browse_not_running": "Browse relay/extension not connected",
+    "browse_error": "a Browse tool failed",
+    "needs_human": "login, 2FA or captcha that nobody solved (handoff timed out)",
+    "timeout": "the Browse call ran out of time",
+    "bad_args": "args failed validation on the device",
+    "too_large": "result over result_max_bytes",
+    "unsupported": "tool not offered by this device",
+    "bad_recipe": "recipe missing, malformed, or its script uses a forbidden name",
+    "recipe_changed": "recipe hash differs from args.sha256",
+    "not_approved": "recipe hash not approved on this device",
+    "user_denied": "the user refused (send status 'denied' with this code)"
+  },
+  "commands": [
+    {
+      "tool": "browse_read",
+      "args": {
+        "op": "open",
+        "max_chars": 2000,
+        "url": "https://example.com",
+        "allowed_origins": [
+          "example.com"
+        ],
+        "text": true
+      },
+      "browse": "navigate {url, readOnly: true, allowedOrigins, group: 'pawn', waitUntil: 'load'} then execute page text",
+      "result": {
+        "op": "open",
+        "tab": "474331441",
+        "url": "https://example.com/",
+        "title": "Example Domain",
+        "status": 200,
+        "text": "This domain is for use in documentation examples…",
+        "chars": 917,
+        "truncated": false
+      }
+    },
+    {
+      "tool": "browse_read",
+      "args": {
+        "op": "text",
+        "tab": "474331441"
+      },
+      "result": {
+        "op": "text",
+        "tab": "474331441",
+        "title": "Example Domain",
+        "url": "https://example.com/",
+        "text": "…",
+        "chars": 917,
+        "truncated": false
+      }
+    },
+    {
+      "tool": "browse_read",
+      "args": {
+        "op": "snapshot",
+        "tab": "474331441",
+        "max_chars": 4000
+      },
+      "browse": "snapshot {tab}",
+      "result": {
+        "op": "snapshot",
+        "tab": "474331441",
+        "outline": true,
+        "text": "- heading \"Example Domain\" [level=1]\n- link \"Learn more\" [ref=e1]",
+        "chars": 62,
+        "truncated": false
+      }
+    },
+    {
+      "tool": "browse_read",
+      "args": {
+        "op": "close",
+        "tab": "474331441"
+      },
+      "browse": "tabs {action: 'close', tab}",
+      "result": {
+        "op": "close",
+        "tab": "474331441"
+      }
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "open",
+        "after": "snapshot",
+        "url": "https://en.wikipedia.org/wiki/Main_Page",
+        "allowed_origins": [
+          "en.wikipedia.org"
+        ]
+      },
+      "browse": "navigate {url, readOnly: false, allowedOrigins, group: 'pawn'} then snapshot {tab, interactive: true}",
+      "result": {
+        "op": "open",
+        "tab": "2056134798",
+        "url": "https://en.wikipedia.org/wiki/Main_Page",
+        "title": "Wikipedia, the free encyclopedia",
+        "outline": true,
+        "text": "- searchbox \"Search Wikipedia\" [ref=e1]\n- button \"Search\" [ref=e2]",
+        "chars": 70,
+        "truncated": false
+      }
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "fill",
+        "tab": "2056134798",
+        "after": "text",
+        "ref": "e1",
+        "value": "Hacker News",
+        "submit": true
+      },
+      "browse": "fill {tab, ref|selector, value, submit} then execute page text",
+      "confirm": "desktop: ask the user unless the tab's origin is pre-approved",
+      "result": {
+        "op": "fill",
+        "tab": "2056134798",
+        "url": "https://en.wikipedia.org/wiki/Hacker_News",
+        "title": "Hacker News - Wikipedia",
+        "done": {
+          "submitted": true,
+          "navigated": true
+        },
+        "text": "Hacker News (HN) is…",
+        "chars": 7033,
+        "truncated": true
+      }
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "click",
+        "tab": "2056134798",
+        "after": "snapshot",
+        "ref": "e9"
+      }
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "type",
+        "tab": "2056134798",
+        "after": "snapshot",
+        "ref": "e3",
+        "text": "tv 55",
+        "submit": true
+      }
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "press",
+        "tab": "2056134798",
+        "after": "snapshot",
+        "key": "Enter"
+      }
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "select",
+        "tab": "2056134798",
+        "after": "snapshot",
+        "ref": "e7",
+        "value": "Price: low to high"
+      }
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "scroll",
+        "tab": "2056134798",
+        "after": "snapshot",
+        "to": "down"
+      },
+      "browse": "scroll {tab, deltaY: 800} (up: -800; top/bottom: {to})"
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "goto",
+        "tab": "2056134798",
+        "after": "snapshot",
+        "url": "https://en.wikipedia.org/wiki/OpenCode"
+      },
+      "browse": "navigate {tab, url, waitUntil: 'load'}"
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "back",
+        "tab": "2056134798",
+        "after": "none"
+      },
+      "browse": "navigate {tab, action: 'back'}"
+    },
+    {
+      "tool": "browse_act",
+      "args": {
+        "op": "wait",
+        "tab": "2056134798",
+        "after": "snapshot",
+        "text": "Results",
+        "ms": 2000
+      },
+      "browse": "wait_for {tab, text, timeout: ms}"
+    },
+    {
+      "tool": "browse_run",
+      "args": {
+        "recipe": "hn-front-page",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "dry_run": false,
+        "timeout_s": 60
+      },
+      "steps": [
+        "GET /v1/devices/{id}/recipes/{recipe}",
+        "recompute the hash (see hash); if it differs from args.sha256: error recipe_changed",
+        "not a dry run: run only if the hash is in the device's own approved list, else ask the user (denied: user_denied)",
+        "refuse scripts containing a forbidden name (bad_recipe)",
+        "navigate {url: start_url, readOnly: read_only, allowedOrigins: [start host, ...origins], group: 'pawn'}",
+        "execute {code: script, tab, timeoutMs: timeout_s*1000}",
+        "always close the tab"
+      ],
+      "result": {
+        "op": "run",
+        "recipe": "hn-front-page",
+        "sha256": "…",
+        "dry_run": false,
+        "url": "https://news.ycombinator.com/",
+        "title": "Hacker News",
+        "output": [
+          {
+            "id": "50736464",
+            "title": "Post Quantum WireGuard…",
+            "points": "286 points"
+          }
+        ]
+      }
+    },
+    {
+      "tool": "browse_run",
+      "args": {
+        "recipe": "hn-front-page",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "dry_run": true,
+        "timeout_s": 60
+      },
+      "note": "dry run: someone is asking now (recipe_propose / recipe_run); no approval needed, but the device may still ask the user"
+    }
+  ]
+}

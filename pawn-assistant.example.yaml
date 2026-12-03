@@ -245,6 +245,21 @@ commands:
     # device_token: ""
     idle_after_s: 300   # no wake for this long → presence "idle"
     heartbeat_s: 120
+    capabilities_s: 60  # re-check the advertised tools (browse follows its toggle)
+  browse:
+    # "Lend my browser to Pawn": Pawn's browse_read / browse_act / browse_run
+    # on this desktop's browser through OpenCode Browse. Off by default: turn
+    # the module on in the HUD (MODULES). Only Pawn's own tabs; click / fill /
+    # type / press / select and new recipes ask you on the HUD. docs/BROWSE.md.
+    # binary: ~/.local/bin/browse   # default: `browse` on PATH
+    trusted_hosts: []        # actions here run without asking
+    deny_hosts: []           # never opened, e.g. [mybank.example]
+    allow_hosts: []          # non-empty = only these may be opened
+    confirm_timeout_s: 25    # unanswered action prompt → deny
+    recipe_confirm_timeout_s: 45
+    timeout_ms: 20000
+    handoff_s: 0             # >0: hand a captcha/login tab to you for this long
+    # approved_recipes: ~/.config/pawn-assistant/approved-recipes.json
   recorder:
     # Session recording ("inizia a registrare", HUD REC, tray). The recorder
     # runs inside `serve`; its settings are the top-level `recorder:` section.

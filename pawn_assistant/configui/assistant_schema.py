@@ -202,6 +202,18 @@ SCHEMA = Schema(
             F("device_token", "secret", "", "Override the registered token.", advanced=True),
             F("idle_after_s", "int", 300, "No wake for this long → presence idle.", min=30, max=86400, unit="s"),
             F("heartbeat_s", "int", 120, "Presence heartbeat.", min=10, max=3600, unit="s"),
+            F("capabilities_s", "int", 60, "Re-check what this desktop offers (browse tools follow the toggle and Browse's connection).", min=10, max=3600, unit="s", advanced=True),
+        )),
+        Section("commands.browse", "Lend my browser to Pawn", group="Commands", help="Pawn's browse tools on this desktop's browser (OpenCode Browse). Turn it on in MODULES; it is off by default. Only Pawn's own tabs; actions and recipes ask you on the HUD. Docs: docs/BROWSE.md.", fields=(
+            F("binary", "str", "", "browse CLI. Empty = `browse` on PATH, else ~/.local/bin/browse.", advanced=True),
+            F("trusted_hosts", "list", [], "Hosts where click / fill / type / press / select run without asking (subdomains included)."),
+            F("deny_hosts", "list", [], "Hosts Pawn may never open (e.g. your bank)."),
+            F("allow_hosts", "list", [], "If set, Pawn may only open these hosts.", advanced=True),
+            F("confirm_timeout_s", "int", 25, "No answer to an action prompt → deny.", min=5, max=35, unit="s"),
+            F("recipe_confirm_timeout_s", "int", 45, "No answer to a recipe approval → not approved.", min=5, max=65, unit="s", advanced=True),
+            F("timeout_ms", "int", 20000, "Default time for one Browse call.", min=1000, max=35000, unit="ms", advanced=True),
+            F("handoff_s", "int", 0, "On a captcha/login wall, hand the tab to you for this long (0 = just show a notice).", min=0, max=30, unit="s", advanced=True),
+            F("approved_recipes", "str", None, "Approved recipes file.", nullable=True, null_label="~/.config/pawn-assistant/approved-recipes.json", advanced=True),
         )),
         # ------------------------------------------------------------------ recorder
         Section("commands.recorder", "Recorder", group="Recorder", help="Session recording by voice, from the HUD and the tray. It runs inside PAWN; the sections below are its settings (they apply from the next take).", fields=(

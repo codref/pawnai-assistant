@@ -11,4 +11,5 @@ export const nativeWidgets: Record<string, Component> = {
   "pawn-chat": defineAsyncComponent(() => import("./PawnChatWidget.vue")),
   keypad: defineAsyncComponent(() => import("./KeypadWidget.vue")),
   recorder: defineAsyncComponent(() => import("./RecorderWidget.vue")),
+  confirm: defineAsyncComponent(() => import("./ConfirmWidget.vue")),
 };
