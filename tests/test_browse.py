@@ -21,11 +21,14 @@ from pawn_assistant.browse_bridge import (
     PAGE_TEXT,
     BrowseBridge,
     BrowseError,
+    MAX_LINKS,
+    clean_links,
     clean_text,
     error_message,
     forbidden_names,
     parse_output,
     recipe_hash,
+    tab_value,
 )
 from pawn_assistant.commands import CommandContext, CommandRouter
 from pawn_assistant.commands.builtin.browse import BrowseCommand
@@ -44,6 +47,10 @@ HASH = json.loads((CONTRACT / "hash.json").read_text(encoding="utf-8"))
 VECTOR = HASH["vector"]
 
 READ_TAB = "474331441"
+BROWSE_STRING_TAB_ERROR = (
+    "browse: tab ids you choose are lowercase slugs like `work-mail` (letters, digits and dashes, "
+    'starting with a letter), not "{tab}"'
+)
 ACT_TAB = "2056134798"
 OUTLINE = "\n".join(
     [
@@ -84,6 +91,9 @@ class FakeBrowse:
         assert argv[2] == "--json", argv
         args = json.loads(argv[3])
         self.calls.append((tool, args))
+        tab = args.get("tab")
+        if isinstance(tab, str) and tab.isdigit():
+            return subprocess.CompletedProcess(argv, 1, "", BROWSE_STRING_TAB_ERROR.format(tab=tab))
         if tool in self.fail:
             rc, out, err = self.fail[tool]
             return subprocess.CompletedProcess(argv, rc, out, err)
@@ -95,10 +105,10 @@ class FakeBrowse:
                 return json.dumps({"ok": True, "url": args.get("url", "https://en.wikipedia.org/wiki/Main_Page")})
             url = args["url"]
             if "wikipedia" in url:
-                return f"tab: {ACT_TAB}\n" + json.dumps({"tab": ACT_TAB, "url": url, "title": "Wikipedia, the free encyclopedia"}) + "\nPage: 1 navigation\n"
+                return f"tab: {ACT_TAB}\n" + json.dumps({"tab": int(ACT_TAB), "url": url, "title": "Wikipedia, the free encyclopedia"}) + "\nPage: 1 navigation\n"
             if "ycombinator" in url:
-                return json.dumps({"tab": "777", "url": url, "title": "Hacker News", "status": 200})
-            return f"tab: {READ_TAB}\n" + json.dumps({"tab": READ_TAB, "url": "https://example.com/", "title": "Example Domain", "status": 200}) + "\nPage: 1 navigation\n"
+                return json.dumps({"tab": 777, "url": url, "title": "Hacker News", "status": 200})
+            return f"tab: {READ_TAB}\n" + json.dumps({"tab": int(READ_TAB), "url": "https://example.com/", "title": "Example Domain", "status": 200}) + "\nPage: 1 navigation\n"
         if tool == "execute":
             if args["code"] == PAGE_TEXT:
                 return f"tab: {args['tab']}\n" + json.dumps(self.page) + "\n"
@@ -241,7 +251,7 @@ def test_bridge_passes_args_as_json() -> None:
 
     BrowseBridge("/opt/browse", runner=runner).call("execute", {"tab": "1", "code": "line1\nline2"})
     assert seen[0][:3] == ["/opt/browse", "execute", "--json"]
-    assert json.loads(seen[0][3]) == {"tab": "1", "code": "line1\nline2"}
+    assert json.loads(seen[0][3]) == {"tab": 1, "code": "line1\nline2"}
 
 
 def test_clean_text() -> None:
@@ -279,7 +289,7 @@ EXPECTED_CALLS = {
 
 def _expected_first_call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     op = args["op"]
-    tab = args.get("tab")
+    tab = tab_value(args["tab"]) if "tab" in args else None
     ms = 20000
     if tool == "browse_read":
         return {
@@ -318,12 +328,13 @@ def test_contract_commands_map_to_browse_calls(rig: Rig) -> None:
         assert [t for t, _ in made] == EXPECTED_CALLS[(tool, op)], (tool, op)
         assert made[0][1] == _expected_first_call(tool, args), (tool, op)
         if (tool, op) == ("browse_act", "open") or (tool == "browse_act" and made[-1][0] == "snapshot"):
-            assert made[-1][1] == {"tab": result["tab"], "interactive": True}
+            assert made[-1][1] == {"tab": tab_value(result["tab"]), "interactive": True}
         if (tool, op) == ("browse_read", "open"):
-            assert made[1][1]["code"] == PAGE_TEXT and made[1][1]["tab"] == READ_TAB
+            assert made[1][1]["code"] == PAGE_TEXT and made[1][1]["tab"] == int(READ_TAB)
         if "result" in case:
             want = case["result"]
-            assert set(result) == set(want), (tool, op, sorted(result), sorted(want))
+            # links: optional, only when the page has some (the canonical contract may list it).
+            assert set(result) - {"links"} == set(want) - {"links"}, (tool, op, sorted(result), sorted(want))
             # chars/text in the contract are samples: check their consistency instead.
             for key in ("op", "tab", "url", "title", "status", "outline", "truncated", "done"):
                 if key in want:
@@ -363,7 +374,7 @@ def test_scroll_variants_and_wait_ms(rig: Rig) -> None:
         rig.send("browse_act", {"op": "scroll", "tab": tab, "to": to, "after": "none"})
         assert {k: v for k, v in rig.cli.last("scroll").items() if k in want} == want
     rig.send("browse_act", {"op": "wait", "tab": tab, "ms": 1500, "after": "none"})
-    assert rig.cli.last("wait_for") == {"tab": tab, "ms": 1500, "timeout": 1500}
+    assert rig.cli.last("wait_for") == {"tab": int(tab), "ms": 1500, "timeout": 1500}
     status, result, _ = rig.send("browse_act", {"op": "scroll", "tab": tab, "to": "sideways"})
     assert (status, result["code"]) == ("error", "bad_args")
 
@@ -373,7 +384,7 @@ def test_open_failure_closes_the_half_open_tab(rig: Rig) -> None:
     status, result, message = rig.send("browse_read", {"op": "open", "url": "https://example.com", "allowed_origins": ["example.com"]})
     assert (status, result["code"]) == ("error", "browse_error")
     assert "Opened tab 55" in message
-    assert rig.cli.last("tabs") == {"action": "close", "tab": "55"}
+    assert rig.cli.last("tabs") == {"action": "close", "tab": 55}
     assert "55" not in rig.browse.tabs
 
 
@@ -608,13 +619,14 @@ def test_run_asks_once_then_remembers(rig: Rig, tmp_path: Path) -> None:
     assert status == "ok"
     want = next(c for c in CASES["commands"] if c["tool"] == "browse_run" and "result" in c)["result"]
     assert set(result) == set(want)
+    assert result["output"]  # recipe output passes through untouched
     assert result["output"] == rig.cli.script_output and result["sha256"] == VECTOR["sha256"]
     assert result["url"] == VECTOR["start_url"] and result["title"] == "Hacker News"
     assert rig.cli.tools() == ["navigate", "execute", "tabs"]
     nav = rig.cli.calls[0][1]
     assert nav["readOnly"] is True and nav["allowedOrigins"] == ["news.ycombinator.com"] and nav["group"] == "pawn"
-    assert rig.cli.calls[1][1] == {"code": VECTOR["script"], "tab": "777", "timeoutMs": 60000}
-    assert rig.cli.calls[2][1] == {"action": "close", "tab": "777"}
+    assert rig.cli.calls[1][1] == {"code": VECTOR["script"], "tab": 777, "timeoutMs": 60000}
+    assert rig.cli.calls[2][1] == {"action": "close", "tab": 777}
     assert not rig.browse.tabs
     saved = json.loads((tmp_path / "approved-recipes.json").read_text())
     assert saved[VECTOR["sha256"]]["slug"] == "hn-front-page" and saved[VECTOR["sha256"]]["read_only"] is True
@@ -628,7 +640,7 @@ def test_run_closes_tab_when_script_fails(rig: Rig) -> None:
     rig.cli.fail["execute"] = (1, "", "browse: TypeError: x is undefined")
     status, result, _ = rig.send("browse_run", _run_args())
     assert (status, result["code"]) == ("error", "browse_error")
-    assert rig.cli.calls[-1] == ("tabs", {"action": "close", "tab": "777"})
+    assert rig.cli.calls[-1] == ("tabs", {"action": "close", "tab": 777})
 
 
 def test_run_hash_mismatch_is_recipe_changed(rig: Rig) -> None:
@@ -688,3 +700,84 @@ def test_browse_commands_run_off_the_stream_thread(tmp_path: Path) -> None:
     assert [r[0] for r in rig.dev.client.results] == ["s1"]
     jobs.pop()()
     assert rig.dev.client.results[-1][:2] == ("b1", "denied")
+
+
+# ------------------------------------------------------------------ tab ids and links
+
+
+def test_tab_value() -> None:
+    assert tab_value("450696464") == 450696464
+    assert tab_value(" 12 ") == 12
+    assert tab_value(450696464) == 450696464
+    assert tab_value("work-mail") == "work-mail"
+
+
+def test_numeric_tabs_reach_browse_as_ints(rig: Rig) -> None:
+    """Browse 0.2.x refuses all-digit string tabs; every call must carry an int."""
+    tab = _open_read(rig)
+    assert tab == READ_TAB  # back to pawn-server as a string
+    for args in ({"op": "text", "tab": tab}, {"op": "snapshot", "tab": tab}, {"op": "close", "tab": tab}):
+        status, result, message = rig.send("browse_read", args)
+        assert status == "ok", (args, result, message)
+        assert result["tab"] == READ_TAB
+    tabbed = [a["tab"] for _t, a in rig.cli.calls if "tab" in a]
+    assert tabbed and all(isinstance(t, int) for t in tabbed), tabbed
+    assert [t for t, _ in rig.cli.calls] == ["navigate", "execute", "execute", "snapshot", "tabs"]
+    assert not rig.browse.tabs
+
+
+def test_tab_ownership_ignores_int_vs_string(rig: Rig) -> None:
+    tab = _open_act(rig)
+    status, result, _ = rig.send("browse_act", {"op": "scroll", "tab": int(tab), "to": "down", "after": "none"})
+    assert status == "ok" and result["tab"] == tab
+    assert rig.cli.last("scroll")["tab"] == int(tab)
+
+
+def test_failed_open_closes_numeric_tab_as_int(rig: Rig) -> None:
+    rig.cli.fail["navigate"] = (1, "", "browse: Opened tab 123, but loading https://example.com/ failed: timeout")
+    status, _result, _ = rig.send("browse_read", {"op": "open", "url": "https://example.com", "allowed_origins": ["example.com"]})
+    assert status == "error"
+    assert rig.cli.last("tabs") == {"action": "close", "tab": 123}
+
+
+def test_page_text_carries_clean_links(rig: Rig) -> None:
+    raw = [
+        ["Hacker News", "https://news.ycombinator.com/news"],
+        ["dup", "https://news.ycombinator.com/news"],
+        ["run me", "javascript:alert(1)"],
+        ["", "https://example.com/empty"],
+        ["   ", "https://example.com/blank"],
+        ["mail", "mailto:x@example.com"],
+        ["  Spaced\n  text  ", "https://example.com/spaced"],
+    ] + [[f"item {i}", f"https://example.com/{i}"] for i in range(200)]
+    rig.cli.page = {**rig.cli.page, "links": raw}
+    status, result, _ = rig.send("browse_read", {"op": "open", "url": "https://example.com", "allowed_origins": ["example.com"]})
+    assert status == "ok"
+    links = result["links"]
+    assert len(links) == MAX_LINKS == 120
+    assert links[0] == ["Hacker News", "https://news.ycombinator.com/news"]
+    assert links[1] == ["Spaced text", "https://example.com/spaced"]
+    assert links[2] == ["item 0", "https://example.com/0"]
+    urls = [u for _t, u in links]
+    assert len(set(urls)) == len(urls) and all(u.startswith(("http://", "https://")) for u in urls)
+
+    status, result, _ = rig.send("browse_read", {"op": "text", "tab": result["tab"]})
+    assert len(result["links"]) == 120
+
+    tab = _open_act(rig)
+    status, result, _ = rig.send("browse_act", {"op": "scroll", "tab": tab, "to": "down", "after": "text"})
+    assert status == "ok" and result["links"][0] == ["Hacker News", "https://news.ycombinator.com/news"]
+    status, result, _ = rig.send("browse_act", {"op": "scroll", "tab": tab, "to": "down", "after": "snapshot"})
+    assert "links" not in result
+
+
+def test_no_links_no_field(rig: Rig) -> None:
+    rig.cli.page = {**rig.cli.page, "links": [["x", "javascript:void(0)"]]}
+    status, result, _ = rig.send("browse_read", {"op": "open", "url": "https://example.com", "allowed_origins": ["example.com"]})
+    assert status == "ok" and "links" not in result
+    assert clean_links(None) == [] and clean_links([{"text": "A", "url": "https://a.example/"}]) == [["A", "https://a.example/"]]
+
+
+def test_page_text_script_collects_links() -> None:
+    assert "querySelectorAll('a[href]')" in PAGE_TEXT and "links" in PAGE_TEXT
+    assert "replace(/\\s+/g, ' ')" in PAGE_TEXT  # a real JS regex, not an escaped "s"

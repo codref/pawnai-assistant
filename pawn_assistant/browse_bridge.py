@@ -41,13 +41,30 @@ FORBIDDEN_IN_SCRIPT = (
     "import(",
 )
 
-#: ``execute`` code that returns the page's title, URL and visible text.
-PAGE_TEXT = """const r = await page.evaluate(() => ({
-  title: document.title,
-  url: location.href,
-  text: (document.body && document.body.innerText) || '',
-}));
+#: ``execute`` code that returns the page's title, URL, visible text and links.
+PAGE_TEXT = """const r = await page.evaluate(() => {
+  const seen = new Set();
+  const links = [];
+  for (const a of document.querySelectorAll('a[href]')) {
+    const href = a.href;
+    if (!/^https?:/.test(href) || href.split('#')[0] === location.href.split('#')[0]) continue;
+    const text = (a.innerText || a.getAttribute('aria-label') || a.title || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+    if (!text || seen.has(href)) continue;
+    seen.add(href);
+    links.push([text, href]);
+    if (links.length >= 200) break;
+  }
+  return {
+    title: document.title,
+    url: location.href,
+    text: (document.body && document.body.innerText) || '',
+    links,
+  };
+});
 return r;"""
+
+#: Links returned with page text (same cap as pawn-server's own browser).
+MAX_LINKS = 120
 
 _TAB_LINE = re.compile(r"^\s*tab:\s*(\S+)\s*$", re.IGNORECASE)
 
@@ -65,6 +82,38 @@ class BrowseOutput:
     value: Any  # parsed JSON, or the text when stdout was not JSON
     tab: Optional[str] = None  # from a ``tab: <id>`` line
     raw: str = ""
+
+
+def tab_value(tab: Any) -> Any:
+    """Tab id as Browse wants it: numeric ids as ints, names (``work-mail``) as strings.
+
+    Browse 0.2.x reads a string tab as a name the caller picked and refuses
+    ``"450696464"``; pawn-server sends ids as strings, so convert on every call.
+    """
+    s = str(tab).strip()
+    return int(s) if s.isdigit() else s
+
+
+def clean_links(raw: Any, limit: int = MAX_LINKS) -> list[list[str]]:
+    """``[[text, url], ...]``: http(s) only, non-empty text, deduplicated, page order."""
+    out: list[list[str]] = []
+    seen: set[str] = set()
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, dict):
+            text, url = item.get("text"), item.get("url") or item.get("href")
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            text, url = item[0], item[1]
+        else:
+            continue
+        text = " ".join(str(text or "").split())[:120]
+        url = str(url or "").strip()
+        if not text or not url.lower().startswith(("http://", "https://")) or url in seen:
+            continue
+        seen.add(url)
+        out.append([text, url])
+        if len(out) >= limit:
+            break
+    return out
 
 
 def recipe_hash(script: str, start_url: str, origins: Any, read_only: Any) -> str:
@@ -156,7 +205,10 @@ class BrowseBridge:
         self.timeout_s = timeout_s
 
     def call(self, tool: str, args: Optional[dict[str, Any]] = None, *, timeout_s: Optional[float] = None) -> BrowseOutput:
-        argv = [self.binary, tool, "--json", json.dumps(args or {}, ensure_ascii=False)]
+        args = dict(args or {})
+        if args.get("tab") not in (None, ""):
+            args["tab"] = tab_value(args["tab"])
+        argv = [self.binary, tool, "--json", json.dumps(args, ensure_ascii=False)]
         return self._run(argv, timeout_s or self.timeout_s)
 
     def _run(self, argv: list[str], timeout_s: float) -> BrowseOutput:

@@ -39,6 +39,7 @@ from pawn_assistant.browse_bridge import (
     PAGE_TEXT,
     BrowseBridge,
     BrowseError,
+    clean_links,
     clean_text,
     clip,
     forbidden_names,
@@ -731,6 +732,9 @@ class BrowseCommand(Command):
             if tab in self.tabs:
                 self.tabs[tab].url = str(value["url"])
         page.update(clip(clean_text(str(value.get("text") or "")), max_chars))
+        links = clean_links(value.get("links"))
+        if links:
+            page["links"] = links
         return page
 
     def _snapshot(self, tab: str, max_chars: int, *, interactive: bool) -> dict[str, Any]:
