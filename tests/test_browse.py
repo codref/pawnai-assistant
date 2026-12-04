@@ -242,6 +242,23 @@ def test_error_message_and_codes() -> None:
     assert BrowseBridge("browse", runner=runner).connected() is False
 
 
+def test_connected_starts_stopped_relay() -> None:
+    calls: list[str] = []
+    running = {"on": False}
+
+    def runner(argv, timeout_s):
+        calls.append(argv[1])
+        if argv[1] == "status":
+            if running["on"]:
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"connected": True, "relay": {"pid": 1}}), "")
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"relay": {"running": False}}), "")
+        running["on"] = True
+        return subprocess.CompletedProcess(argv, 0, '{"tabs":[]}', "")
+
+    assert BrowseBridge("browse", runner=runner).connected() is True
+    assert calls == ["status", "tabs", "status"]
+
+
 def test_bridge_passes_args_as_json() -> None:
     seen: list[list[str]] = []
 

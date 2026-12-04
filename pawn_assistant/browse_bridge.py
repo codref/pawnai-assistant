@@ -236,4 +236,14 @@ class BrowseBridge:
         return out.value if isinstance(out.value, dict) else {}
 
     def connected(self) -> bool:
-        return bool(self.status().get("connected"))
+        status = self.status()
+        relay = status.get("relay")
+        if isinstance(relay, dict) and relay.get("running") is False:
+            # `browse status` never starts the relay; any tool call does, and
+            # the paired extension reconnects to it a few seconds later.
+            try:
+                self.call("tabs", {}, timeout_s=15.0)
+            except BrowseError as exc:
+                logger.debug("browse relay start: %s", exc)
+            status = self.status()
+        return bool(status.get("connected"))
