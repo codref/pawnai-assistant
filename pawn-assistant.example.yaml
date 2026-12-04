@@ -65,12 +65,37 @@ vad:
   # Drop this much from the head of each utterance (wake-beep leakage into the mic).
   head_trim_ms: 400
 
+languages:
+  # Languages PAWN understands and answers in. Each utterance is assigned one of
+  # these (Whisper language ID restricted to this list: no more Galician for a
+  # short Italian command), and the reply, the phrasing and the voice follow it.
+  # The first one is the default. Unset = single language: asr.language /
+  # intent.reply_language as before. When set, asr.language is ignored.
+  # allowed: [it, en, fr]
+  # Confidence (renormalised over `allowed`) needed to switch away from the
+  # language of the last turn; below it the last language is kept.
+  detect_min_prob: 0.6
+  # Same, while a conversation ("parliamo") is open: a short "ok" never flips it.
+  floor_min_prob: 0.85
+  # How long the last turn's language stays the one to beat (seconds).
+  sticky_s: 120
+  # Startup mode: auto | a language from `allowed` (locked). The HUD language
+  # chip and "parla in inglese" / "lingua automatica" change it at runtime
+  # (remembered in commands.state_file).
+  lock: auto
+  # Per-language overrides; missing ones use built-in defaults.
+  prompts: {}          # ASR prompt per language, e.g. {en: "Voice commands: what time is it, …"}
+  voices: {}           # Piper voice per language, e.g. {en: en_GB-alan-medium}
+  remote_voices: {}    # Kokoro voice per language on pawn-server ("" = server default)
+  personas: {}         # phrasing persona per language
+
 asr:
   # faster-whisper size: tiny | base | small | …
   # base is slower on CPU but far better on short Italian commands than tiny.
   model: small
   compute_type: int8
-  # Preferred language: it | en | fr | … — null = autodetection (often messy).
+  # Single language: it | en | fr | … — null = free autodetection (often messy).
+  # Several languages: use `languages.allowed` instead.
   language: it
   # Unload Whisper from RAM after idle (seconds). 0 = keep loaded.
   idle_unload_s: 120.0
@@ -210,15 +235,21 @@ commands:
     # Ignored by the server when devices.allow_device_model is false.
     model: ""
     # Keypad code for "sblocca le sessioni" → full agent access (all skills
-    # and tools) until the conversation ends or unlock_max_minutes pass.
+    # and tools) for unlock_max_minutes, like the phone. Ending the
+    # conversation keeps it; "blocca", a new topic or the time limit end it.
     unlock_code: "1234"
     unlock_max_minutes: 15
     lockout_s: 60          # keypad disabled after 3 wrong codes
     timeout_s: 90          # per agent turn
-    followup_timeout_s: 8  # silence after a reply that hands back to the wake word
-    # The topic carries over to the next "parliamo": a registered laptop
-    # resumes pawn-server's rolling session (server devices.session_idle_hours);
-    # an unregistered one keeps its local key this long after the last turn.
+    # After each reply the mic stays open (no wake word) this long…
+    listen_s: 45
+    # …then the conversation pauses: the next wake word goes straight back
+    # into it, for this long. 0 = end it as soon as the mic closes.
+    conversation_idle_minutes: 10
+    # The topic (server conversation) carries over between conversations: it
+    # is looked up once — a registered laptop gets pawn-server's rolling
+    # session, an unregistered one a local key — and reused until this long
+    # without a turn (match the server's devices.session_idle_hours).
     # "Nuova conversazione" / "cambiamo argomento" starts afresh.
     session_idle_hours: 8
     thinking_cue_s: 4      # soft blip if pawn is still thinking
@@ -227,13 +258,6 @@ commands:
     # and "sblocca col telefono" asks the phone for a fingerprint instead of
     # the keypad. Set false to keep the voice turns anonymous.
     link_device: true
-    # Model for voice turns (pawn-server catalog id, e.g. groq@llama-3.1-8b-instant);
-    # empty = the server's devices.voice_model.
-    model: ""
-    # Keep one rolling conversation per device (POST /v1/pawn/voice/session):
-    # a new "parliamo" continues it until the server rolls it over or you say
-    # "nuova conversazione". False = a fresh conversation each time.
-    session: true
   device:
     # Link to pawn-server as a registered assistant: runs speak / notify /
     # timer_set commands the agent sends, and reports presence so the agent
@@ -382,6 +406,12 @@ barge_in:
   # Off without AEC: PAWN's own voice would reach the wake model.
   require_aec: true
 
+listen:
+  # Mute the wake word (and spoken replies) while a recording runs, so PAWN
+  # never talks into a take: manual | manual+ambient | off. The HUD mic chip
+  # overrides it either way until the take starts or stops.
+  mute_while_recording: manual
+
 beep:
   freq_hz: 880.0
   duration_ms: 120
@@ -392,6 +422,10 @@ hud:
   meter_hz: 20.0
   # Meter rate for the other clients while PAWN is IDLE.
   idle_meter_hz: 2.0
+  # Prompt dock presets: button label → command text (sent as if typed).
+  prompts: {}
+  #   Time: "what time is it"
+  #   Stop radio: "stop the radio"
 
 debug:
   # Directory for wake_*/utt_*/near_miss_* WAVs. null = disabled.

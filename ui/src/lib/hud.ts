@@ -1,9 +1,23 @@
 // Wire the socket to the stores: one place that knows every server message.
-import type { CommandsMessage, GainMessage, Hello, HudEvent, MeterMessage, ServerMessage, StatusMessage, UiMessage } from "@/api/protocol";
+import type {
+  AudioRouteMessage,
+  CommandsMessage,
+  GainMessage,
+  Hello,
+  HudEvent,
+  LanguageMessage,
+  MeterMessage,
+  ServerMessage,
+  StatusMessage,
+  UiMessage,
+} from "@/api/protocol";
 import { socket } from "@/api/socket";
+import { useAudioRoute } from "@/stores/audioRoute";
 import { useCommands } from "@/stores/commands";
 import { useGain } from "@/stores/gain";
+import { useLanguage } from "@/stores/language";
 import { useLog } from "@/stores/log";
+import { usePrompt } from "@/stores/prompt";
 import { useTelemetry } from "@/stores/telemetry";
 import { useWidgets } from "@/stores/widgets";
 import { frameBatch } from "./frame";
@@ -17,13 +31,26 @@ export function onServerMessage(type: string, fn: Handler): void {
   extra.set(type, fn);
 }
 
+/** "EN · " or "IT (heard FR 54%) · " for a transcript line; "" without language info. */
+export function langTag(ev: { text?: string; language?: string | null; detected?: string | null; language_prob?: number | null }): string {
+  if (!ev.text || !ev.language) return "";
+  const lang = ev.language.toUpperCase();
+  if (ev.detected && ev.detected !== ev.language) {
+    return `${lang} (heard ${ev.detected.toUpperCase()} ${Math.round((ev.language_prob ?? 0) * 100)}%) · `;
+  }
+  return `${lang} · `;
+}
+
 export function installHud(): void {
   installLegacyGlobal();
   const tel = useTelemetry();
   const log = useLog();
   const commands = useCommands();
   const gain = useGain();
+  const language = useLanguage();
+  const audioRoute = useAudioRoute();
   const widgets = useWidgets();
+  const prompt = usePrompt();
   const applyMeter = frameBatch((m: MeterMessage) => tel.applyMeter(m));
 
   function onEvent(ev: HudEvent) {
@@ -41,8 +68,11 @@ export function installHud(): void {
       case "transcript": {
         log.dropPartial();
         const text = ev.text || (ev.reason ? `(empty utterance — ${ev.reason})` : "(empty utterance)");
-        const meta = `${ev.duration_ms} ms audio · ${ev.infer_ms} ms infer · rtf ${ev.rtf}${ev.engine ? " · " + ev.engine : ""}`;
-        const entry = log.push("utt", text, [{ cls: "meta", text: meta }]);
+        const typed = ev.source === "typed";
+        const meta = typed
+          ? `${langTag(ev)}typed in the HUD`
+          : `${langTag(ev)}${ev.duration_ms} ms audio · ${ev.infer_ms} ms infer · rtf ${ev.rtf}${ev.engine ? " · " + ev.engine : ""}`;
+        const entry = log.push("utt", text, [{ cls: "meta", text: meta }], typed ? "⌨" : undefined);
         if (!ev.text) entry.kind = "note";
         tel.lastUtterance = { duration_ms: ev.duration_ms, infer_ms: ev.infer_ms, rtf: ev.rtf };
         break;
@@ -58,8 +88,25 @@ export function installHud(): void {
       }
       case "reply":
         tel.ttsMs = ev.tts_ms;
-        if (ev.kind === "alert") log.alert(ev.text, ev.seq || 0);
-        else log.reply(ev.text, ev.seq || 0);
+        {
+          // Silent: a recording mutes PAWN, the reply is shown only.
+          const text = ev.silent ? `${ev.text} (text only)` : ev.text;
+          if (ev.kind === "alert") log.alert(text, ev.seq || 0);
+          else log.reply(text, ev.seq || 0);
+        }
+        break;
+      case "hushed":
+        log.appendToLatest({ cls: "barge", text: "■ stopped from the HUD" });
+        break;
+      case "prompt_rejected":
+        log.push(
+          "note",
+          ev.reason === "busy"
+            ? `Not sent — PAWN is busy: ${ev.text}`
+            : ev.reason === "unavailable"
+              ? "Typed prompts need the intent parser (intent.enabled)."
+              : "Empty prompt.",
+        );
         break;
       case "barge_in":
         tel.bargeSeq++;
@@ -92,6 +139,9 @@ export function installHud(): void {
         });
         if (typeof h.status?.state === "string") tel.setState(h.status.state);
         gain.gain = h.gain ?? null;
+        language.apply(h.language);
+        audioRoute.apply(h.audio_route);
+        prompt.setPresets(h.prompts);
         if (typeof h.now_ms === "number") widgets.clockSkew = h.now_ms - Date.now();
         commands.set(h.commands || []);
         void loadAssets(h.assets);
@@ -113,6 +163,12 @@ export function installHud(): void {
         gain.gain = g;
         break;
       }
+      case "language":
+        language.apply(msg as LanguageMessage);
+        break;
+      case "audio_route":
+        audioRoute.apply(msg as AudioRouteMessage);
+        break;
       case "commands":
         commands.set((msg as CommandsMessage).commands);
         break;

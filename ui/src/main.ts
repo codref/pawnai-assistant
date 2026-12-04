@@ -18,6 +18,7 @@ import { installRecorderFeed } from "./lib/recorderFeed";
 import { setTickerClock } from "./lib/ticker";
 import { trackVisibility } from "./lib/visibility";
 import { toggleWake } from "./lib/wake";
+import { useAudioRoute } from "./stores/audioRoute";
 import { useWidgets } from "./stores/widgets";
 
 const app = createApp(App);
@@ -34,6 +35,7 @@ installRecorderFeed();
 installShortcuts();
 addShortcut("s", () => void router.push("/settings"));
 addShortcut("p", () => void toggleWake());
+addShortcut("o", () => void useAudioRoute().cycle());
 const widgets = useWidgets();
 setTickerClock(() => widgets.now());
 socket.start();

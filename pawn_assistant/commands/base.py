@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
+from pawn_assistant.commands.dialog import Dialog
 from pawn_assistant.commands.text import FastMatch
 from pawn_assistant.commands.ui import UiBridge
 
@@ -108,6 +109,7 @@ class Announcement:
     intent: str = "alert"  # phrasing few-shot key, e.g. "timer.alert"
     beeps: int = 3
     command: str = ""
+    lang: str = ""  # language of the turn that queued it ("" = current)
 
 
 def default_state_dir() -> Path:
@@ -132,6 +134,9 @@ class CommandContext:
     # "stop"), and the loop re-opens the mic after each reply.
     floor: Optional[str] = None
     floor_listen_ms: float = 8000.0  # follow-up listen window before on_floor_timeout
+    # Recent exchanges from every reply backend (pawn, local model, commands
+    # answered mid-conversation): the local model's context.
+    dialog: Dialog = field(default_factory=Dialog)
     # The YAML ``serve`` loaded (None = none found); plugins with their own
     # sections in it (the recorder) read them from here.
     config_path: Optional[str] = None
@@ -141,12 +146,24 @@ class CommandContext:
     llm: Any = None
     remote: Any = None
     busy: Callable[[], bool] = lambda: False
+    # Set by the voice loop: the recorder reports (manual take running,
+    # ambient capture open) so listen mode can mute PAWN during recordings.
+    set_recording: Callable[[bool, bool], None] = lambda _manual, _ambient: None
+    # Set by the voice loop: lock the turn language ("auto" | code → accepted?)
+    # and the languages PAWN is configured for.
+    set_language: Callable[[str], bool] = lambda _mode: False
+    languages: Callable[[], tuple[str, ...]] = lambda: ()
 
-    def t(self, it: str, en: str) -> str:
+    def t(self, it: str, en: str, **more: str) -> str:
+        """Reply text for the turn's language: ``more`` holds other languages
+        (``fr="…"``); anything without its own text gets English, which reply
+        phrasing translates."""
+        if self.lang in more:
+            return more[self.lang]
         return it if self.lang == "it" else en
 
     def announce(self, text: str, *, intent: str = "alert", beeps: int = 3, command: str = "") -> None:
-        self.alerts.put(Announcement(text, intent, beeps, command))
+        self.alerts.put(Announcement(text, intent, beeps, command, self.lang))
 
 
 # --------------------------------------------------------------------- command
@@ -260,6 +277,16 @@ class Command:
         """:meth:`converse` as a reply-chain step: None = can't answer now
         (server unreachable), so the router tries the next backend."""
         return self.converse(text, ctx)
+
+    def holds_floor(self, ctx: CommandContext) -> bool:
+        """Floor holder only, checked before each routed utterance: False =
+        the conversation lapsed (release anything you hold); the utterance is
+        then routed as if nobody held the floor."""
+        return True
+
+    def on_floor_aside(self, text: str, reply: str, source: str, ctx: CommandContext) -> None:
+        """Floor holder only: someone else answered ``text`` mid-conversation
+        (a local command, or the local model while you were unreachable)."""
 
     def on_floor_timeout(self, ctx: CommandContext) -> None:
         """Floor holder only: nobody spoke in the follow-up window.

@@ -321,13 +321,14 @@ def _build_router(settings, *, use_llm: bool = True):
         llm = make_llm(settings, registry.intents())
     from pawn_assistant.commands.local_reply import LocalReplier
 
+    ctx = CommandContext(lang=settings.reply_language, config_path=settings.config_path)
     return CommandRouter(
-        ctx=CommandContext(lang=settings.reply_language, config_path=settings.config_path),
+        ctx=ctx,
         llm=llm,
         fastpath_ratio=settings.intent_fastpath_ratio,
         registry=registry,
         chain=settings.chain(),
-        local_reply=LocalReplier(llm) if llm is not None else None,
+        local_reply=LocalReplier(llm, dialog=ctx.dialog) if llm is not None else None,
     )
 
 

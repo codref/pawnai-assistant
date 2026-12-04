@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import MastBar from "@/components/MastBar.vue";
 import PresenceOrb from "@/components/PresenceOrb.vue";
+import PromptDock from "@/components/PromptDock.vue";
+import StopSpeechButton from "@/components/StopSpeechButton.vue";
 import TelemetryPanels from "@/components/TelemetryPanels.vue";
 import TranscriptLog from "@/components/TranscriptLog.vue";
 import WindowLayer from "@/components/wm/WindowLayer.vue";
@@ -20,9 +22,11 @@ const ui = useHudUi();
         <template #rings><slot name="rings" /></template>
       </PresenceOrb>
       <WindowLayer />
+      <div class="stage-stop"><StopSpeechButton /></div>
     </main>
     <aside class="dock">
       <TelemetryPanels v-if="ui.telemetry" />
+      <PromptDock />
       <TranscriptLog />
     </aside>
   </div>
@@ -47,6 +51,13 @@ const ui = useHudUi();
   border: 1px solid var(--cyan-dim);
   background: linear-gradient(160deg, #071018 0%, #05080c 100%);
   clip-path: polygon(0 0, calc(100% - var(--clip)) 0, 100% var(--clip), 100% 100%, var(--clip) 100%, 0 calc(100% - var(--clip)));
+}
+.stage-stop {
+  position: absolute;
+  left: 50%;
+  bottom: 1.25rem;
+  transform: translateX(-50%);
+  z-index: 30;
 }
 .dock {
   grid-area: dock;

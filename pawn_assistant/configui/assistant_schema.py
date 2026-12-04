@@ -89,6 +89,9 @@ SCHEMA = Schema(
             F("arm_ms", "int", 300, "Ignore the first part of each reply.", apply="live", min=0, max=3000, step=50, unit="ms"),
             F("require_aec", "bool", True, "Off without echo cancellation (PAWN's own voice would reach the wake model)."),
         )),
+        Section("listen", "Listen mode", group="Listening", help="Mute the wake word (and spoken replies) while a recording runs. The HUD mic chip overrides it either way.", fields=(
+            F("mute_while_recording", "enum", "manual", "Which recordings mute PAWN: manual takes, takes and ambient captures, or none.", apply="live", options=("manual", "manual+ambient", "off")),
+        )),
         Section("aec", "Echo cancellation", group="Listening", help="PipeWire module-echo-cancel: PAWN hears the wake word over its own voice and the radio. Check with `pawn-assistant aec check`.", fields=(
             F("enabled", "bool", False, "Capture from the echo-cancelled source (audio.device is then ignored)."),
             F("method", "enum", "webrtc", "webrtc, or null for a passthrough A/B.", options=("webrtc", "null")),
@@ -103,10 +106,21 @@ SCHEMA = Schema(
             F("volume", "float", 0.25, "Loudness.", apply="live", min=0, max=1, step=0.01),
         )),
         # ------------------------------------------------------------------ understanding
+        Section("languages", "Languages", group="Understanding", help="Several languages: each utterance is assigned one of `allowed` and PAWN answers in it. Unset = one language (asr.language).", fields=(
+            F("allowed", "list", [], "Languages PAWN understands and answers in; the first is the default. Empty = single language (asr.language / reply_language)."),
+            F("detect_min_prob", "float", 0.6, "Confidence needed to switch away from the last turn's language.", min=0, max=1, step=0.05),
+            F("floor_min_prob", "float", 0.85, "Same, during a conversation.", min=0, max=1, step=0.05, advanced=True),
+            F("sticky_s", "float", 120, "How long the last turn's language stays the one to beat.", min=0, max=3600, step=10, unit="s", advanced=True),
+            F("lock", "enum", "auto", "Startup mode: auto, or always use one language. The HUD chip changes it at runtime.", options=("auto", *LANGS), free=True),
+            F("prompts", "map", {}, "ASR prompt per language (biases decoding toward your commands). Missing = built-in.", advanced=True),
+            F("voices", "map", {}, "Piper voice per language, e.g. en: en_GB-alan-medium. Missing = built-in."),
+            F("remote_voices", "map", {}, "Kokoro voice per language on pawn-server. Missing = server default.", advanced=True),
+            F("personas", "map", {}, "Phrasing persona per language. Missing = built-in.", advanced=True),
+        )),
         Section("asr", "Speech recognition", group="Understanding", fields=(
             F("engine", "enum", "whisper", "whisper decodes after you stop; zipformer streams partials while you talk.", options=("whisper", "zipformer")),
             F("model", "enum", "small", "faster-whisper size. base/small are slower on CPU but much better on short Italian commands.", options=WHISPER, free=True),
-            F("language", "enum", None, "Language to transcribe. Auto-detection is messy on short commands.", options=LANGS, free=True, nullable=True, null_label="auto"),
+            F("language", "enum", None, "Single language to transcribe (ignored when languages.allowed is set). Free auto-detection is messy on short commands.", options=LANGS, free=True, nullable=True, null_label="auto"),
             F("compute_type", "enum", "int8", "Quantization.", options=("int8", "int8_float32", "float32"), advanced=True),
             F("idle_unload_s", "float", 60.0, "Unload Whisper after idle. 0 = keep loaded.", min=0, max=86400, step=10, unit="s"),
             F("initial_prompt", "text", _PROMPT, "Biases decoding toward your commands. Empty = off."),
@@ -120,13 +134,16 @@ SCHEMA = Schema(
             F("hotwords_file", "str", None, "One command phrase per line (beam search).", nullable=True, null_label="none", widget="path", advanced=True),
             F("idle_unload_s", "float", 300, "Unload after idle. 0 = keep loaded.", min=0, max=86400, step=10, unit="s"),
         )),
+        Section("brain", "Reply chain", group="Understanding", help="Who answers what no local command matched, in order. Local commands always run first and never reach the server.", fields=(
+            F("chain", "list", ["pawn", "local"], "pawn = pawn-server (memory, tools); local = a short offline answer from the intent LLM. An unreachable server is skipped for a minute. [] = local commands only."),
+        )),
         Section("intent", "Intents", group="Understanding", help="Fast-path phrase match first; the local LLM only runs on a miss.", fields=(
             F("enabled", "bool", True, "Use the local intent LLM."),
             F("model", "enum", "qwen2.5-1.5b", "1.5b: ~1 GB, good Italian. 0.5b: ~0.4 GB, faster. Or a path to any instruct .gguf.", options=("qwen2.5-1.5b", "qwen2.5-0.5b"), free=True),
             F("threads", "int", 4, "llama.cpp threads: use physical cores.", min=1, max=32),
             F("idle_unload_s", "float", 300, "Unload after idle (the prompt cache survives). 0 = keep loaded.", min=0, max=86400, step=10, unit="s"),
             F("fastpath_ratio", "float", 0.85, "Phrase similarity needed to skip the LLM.", min=0.5, max=1, step=0.01),
-            F("reply_language", "enum", "it", "Language of replies.", options=("it", "en")),
+            F("reply_language", "enum", "it", "Language of replies (single-language setups; with languages.allowed each turn answers in its own language).", options=("it", "en")),
         )),
         Section("phrase", "Reply phrasing", group="Understanding", help="The intent LLM rewords canned replies; numbers and dates are checked, failures fall back to the original.", fields=(
             F("enabled", "bool", True, "Reword replies (needs intents)."),
@@ -188,11 +205,12 @@ SCHEMA = Schema(
             F("token", "secret", "", "pawn-server api.token (Bearer)."),
             F("model", "str", "", label="conversation model", help="pawn-server model for conversations, like the model picker in the pawn chat UI. Empty = the server's voice model (devices.voice_model, else its background model). The server ignores it when devices.allow_device_model is off.", widget="model-catalog"),
             F("unlock_code", "secret", "", "Keypad code for full agent access (\"sblocca le sessioni\")."),
-            F("unlock_max_minutes", "int", 15, "Full access ends after this.", min=1, max=480, unit="min"),
+            F("unlock_max_minutes", "int", 15, "Full access lasts this long (ending the conversation keeps it; \"blocca\" or a new topic ends it).", min=1, max=480, unit="min"),
             F("lockout_s", "int", 60, "Keypad disabled after 3 wrong codes.", min=0, max=3600, unit="s"),
             F("timeout_s", "int", 90, "Per agent turn.", min=5, max=600, unit="s"),
-            F("followup_timeout_s", "int", 8, "Silence after a reply that hands back to the wake word; the topic continues at the next \"parliamo\".", min=1, max=60, unit="s"),
-            F("session_idle_hours", "int", 8, "Unregistered laptop: forget the topic after this long without turns (registered ones follow the server's rolling session).", min=1, max=168, unit="h"),
+            F("listen_s", "int", 45, "After each reply the mic stays open this long, no wake word needed.", min=3, max=600, unit="s"),
+            F("conversation_idle_minutes", "int", 10, "Then the conversation pauses: the next wake word continues it for this long. 0 = end when the mic closes.", min=0, max=120, unit="min"),
+            F("session_idle_hours", "int", 8, "Reuse the topic (server conversation) until this long without a turn; match the server's devices.session_idle_hours.", min=1, max=168, unit="h"),
             F("thinking_cue_s", "int", 4, "Soft blip while pawn is still thinking.", min=0, max=60, unit="s"),
             F("link_device", "bool", True, "Turns carry this laptop's device id (handover, phone unlock)."),
         )),
@@ -233,6 +251,7 @@ SCHEMA = Schema(
         Section("hud", "HUD", group="System", fields=(
             F("meter_hz", "float", 20.0, "Meter rate while PAWN is awake or diagnostics are open (the real ceiling is 12.5 Hz).", apply="live", min=1, max=50, step=1, unit="Hz"),
             F("idle_meter_hz", "float", 2.0, "Meter rate for other clients while PAWN is idle.", apply="live", min=0.2, max=20, step=0.2, unit="Hz"),
+            F("prompts", "map", {}, "Prompt dock presets: button label → command text (sent as if typed).", apply="live"),
         )),
         Section("debug", "Debug", group="System", fields=(
             F("audio_dir", "str", None, "Folder for wake_*/utt_*/near_miss_* WAVs. Unset = off.", nullable=True, null_label="off", widget="path"),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import re
 import subprocess
@@ -15,12 +16,16 @@ from typing import Any, Callable, Optional
 import numpy as np
 import psutil
 
+from pawn_assistant.audio import routing
 from pawn_assistant.audio.aec import AECSettings, AECUnavailable, EchoCancel
+from pawn_assistant.audio.routes import AUTO as ROUTE_AUTO, AudioRoute, find_route, list_routes
 from pawn_assistant.audio.beep import play_beep, play_pcm
 from pawn_assistant.backends import RemoteHub, make_asr, make_llm, make_tts
 from pawn_assistant.commands import CommandContext, CommandRegistry, CommandRouter
 from pawn_assistant.commands.base import Announcement
 from pawn_assistant.commands.phrasing import (
+    CANONICAL_LANGS,
+    canonical_lang,
     PhraseFailed,
     PhraseSettings,
     PhraseStats,
@@ -30,6 +35,7 @@ from pawn_assistant.audio.capture import AudioCapture, resample_mono
 from pawn_assistant.audio.gain import InputGain
 from pawn_assistant.audio.debug_dump import DebugAudioDump
 from pawn_assistant.config import Settings
+from pawn_assistant.lang import LanguageTracker, guess_from_text
 from pawn_assistant.pipeline.streaming_asr import StreamingSettings, ZipformerASR
 from pawn_assistant.pipeline.vad import SileroVAD
 from pawn_assistant.pipeline.wake import WakeDetector
@@ -75,12 +81,44 @@ def _dbfs(samples: np.ndarray) -> tuple[float, float]:
 # States in which the mic is ignored (worker thread owns the turn).
 _BUSY_STATES = (State.BUSY, State.THINK, State.SPEAK)
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
+# Room noise Whisper turns into a "word" while the mic is open for a
+# follow-up: never worth sending to the agent ("ok" / "sì" are, so not here).
+_NOISE_WORDS = frozenset({"uh", "um", "umm", "mm", "mmm", "hm", "hmm", "ah", "eh", "ehm", "oh", "uhm"})
 
+
+def is_followup_noise(text: str) -> bool:
+    """True for a follow-up transcript with nothing a person meant to say."""
+    from pawn_assistant.commands.text import normalize
+
+    words = normalize(text or "").split()
+    return not words or all(len(w) < 2 or w in _NOISE_WORDS for w in words)
+
+
+
+def _text_lang(text: str, lang: str) -> str:
+    """Voice for an unphrased reply: handlers write Italian / English, so a turn in
+    another language speaks their English fallback with the English voice, and
+    their own text (``ctx.t(..., fr=...)``) with the turn's voice."""
+    if lang in CANONICAL_LANGS:
+        return lang
+    guess, _ = guess_from_text(text, (lang, canonical_lang(lang)))
+    return guess or lang
 
 class WakeLoop:
     """Background audio pipeline that publishes meters and events."""
 
-    wake_paused = False  # class default; set per instance by set_wake_paused()
+    # Listen mode (see ``wake_pause_reason``): class defaults so loops built
+    # without __init__ (tests) behave like a fresh one.
+    _listen_override: Optional[bool] = None
+    _rec_manual = False
+    _rec_ambient = False
+    _hush = False
+    _silent_turn = False
+    _typed_turn = False
+    # Follow-up listen: when its window closes (monotonic s), and whether the
+    # last follow-up transcript was dropped as noise (re-listen, no turn).
+    _followup_deadline = 0.0
+    _followup_noise = False
 
     def __init__(
         self,
@@ -94,6 +132,13 @@ class WakeLoop:
 
         self.aec_cfg = AECSettings.from_mapping(settings.aec)
         self.aec: Optional[EchoCancel] = None
+        # Mic + speaker combo (HUD chip): "auto" = config / desktop defaults.
+        self._aec_masters = (self.aec_cfg.source_master, self.aec_cfg.sink_master)
+        self._env_pulse_source = os.environ.get("PULSE_SOURCE")
+        self._audio_route = ROUTE_AUTO
+        self._routes: list[AudioRoute] = []
+        self._route_request: Optional[str] = None
+        self._route_error = ""
         self.capture = AudioCapture(
             sample_rate=settings.sample_rate,
             frame_samples=settings.frame_samples,
@@ -105,7 +150,9 @@ class WakeLoop:
         # Remote-first models (pawn-server edge) with local fallback: while the
         # server answers, Whisper / Qwen / Piper never load in this process.
         self.remote = RemoteHub.from_settings(settings)
-        self.asr = make_asr(settings, self.remote)
+        # Which language each turn is in (allowed set, sticky prior, user lock).
+        self.language = LanguageTracker(settings.language_settings(), on_change=self._on_language)
+        self.asr = make_asr(settings, self.remote, self.language)
         # Point 5 — streaming Zipformer (Whisper stays the fallback).
         self.stream_asr: Optional[ZipformerASR] = None
         if str(settings.asr_engine).lower() == "zipformer":
@@ -116,7 +163,7 @@ class WakeLoop:
         self._streaming = False  # a stream is live for the current utterance
         self._stream_skip = 0  # frames still to drop (beep leakage) before feeding
         # Point 2 — command plugins + spoken replies.
-        self.ctx = CommandContext(lang=settings.reply_language, config_path=settings.config_path)
+        self.ctx = CommandContext(lang=self.language.current, config_path=settings.config_path)
         self.ctx.ui.emit = self._emit_event
         self._alerts = self.ctx.alerts
         self.commands = CommandRegistry(
@@ -124,6 +171,7 @@ class WakeLoop:
             state_path=settings.commands_state_path(),
         )
         self.commands.setup(self.ctx)
+        self._restore_language_lock()
         self.llm: Optional[Any] = None  # IntentLLM | FallbackLLM
         self.router: Optional[CommandRouter] = None
         if settings.intent_enabled:
@@ -136,10 +184,12 @@ class WakeLoop:
                 fastpath_ratio=settings.intent_fastpath_ratio,
                 registry=self.commands,
                 chain=settings.chain(),
-                local_reply=LocalReplier(self.llm),
+                local_reply=LocalReplier(self.llm, dialog=self.ctx.dialog),
             )
             llm = self.llm
             self.commands.add_listener(lambda: llm.set_intents(self.commands.intents()))
+            # A conversation raises the bar to switch language mid-way.
+            self.language.in_conversation = self._floor_active
         self.phraser: Optional[ReplyPhraser] = None
         if self.llm is not None and settings.phrase_enabled:
             self.phraser = ReplyPhraser(
@@ -151,7 +201,10 @@ class WakeLoop:
             self.tts = make_tts(settings, self.remote)
         # Plugins that run their own model calls (recorder ambient check).
         self.ctx.asr, self.ctx.llm, self.ctx.remote = self.asr, self.llm, self.remote
+        self.ctx.set_language = self.set_language
+        self.ctx.languages = lambda: self.language.allowed
         self.ctx.busy = lambda: self._state not in (State.IDLE, State.STIR, State.FAULT)
+        self.ctx.set_recording = self.set_recording
 
         self.debug: Optional[DebugAudioDump] = None
         if settings.debug_audio_dir:
@@ -198,7 +251,14 @@ class WakeLoop:
         self._next_status = 0.0
         self._last_status: Optional[dict[str, Any]] = None
         self._rss_cache = (0.0, -1.0)  # (value_mb, monotonic stamp)
-        self.wake_paused = False  # HUD / desktop tray "pause wake word"
+        # Listen mode: None = follow the recorder, True/False = HUD / tray override.
+        self._listen_override = None
+        self._rec_manual = False  # a manual REC take is running
+        self._rec_ambient = False  # an ambient capture is open
+        self._hush = False  # HUD "stop speaking": end the turn in IDLE, no re-listen
+        self._silent_turn = False  # this turn's replies are text only (no TTS)
+        self._typed_turn = False  # this turn came from the HUD prompt dock
+        self._typed: "queue.Queue[str]" = queue.Queue(maxsize=4)
         self._lock = threading.Lock()
         # Barge-in: set by the audio thread when the wake word cuts PAWN off;
         # doubles as the stop flag for playback on the worker thread.
@@ -228,6 +288,9 @@ class WakeLoop:
                 "aec": self.aec_active,
                 "barge_in": self.barge_in_ready,
                 "wake_paused": self.wake_paused,
+                "wake_pause_reason": self.wake_pause_reason,
+                "wake_override": self.wake_override,
+                "recording_active": self.recording_active,
                 **self.backend_status(),
                 "backends": self.backend_detail(),
             }
@@ -254,6 +317,7 @@ class WakeLoop:
         barge = getattr(self, "_barge", None)
         if barge is not None:
             barge.clear()
+        self._hush = False
 
     def _barged(self) -> bool:
         barge = getattr(self, "_barge", None)
@@ -272,6 +336,7 @@ class WakeLoop:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
+        self._restore_audio_route()
         self._start_aec()
         try:
             self.wake.load()
@@ -318,6 +383,123 @@ class WakeLoop:
         logger.info("AEC active: capture=%s playback=%s", aec.cfg.source_name, aec.cfg.sink_name)
         self._emit_event({"type": "event", "name": "aec", "active": True, "message": aec.cfg.source_name})
 
+    # ------------------------------------------------------------------ audio route
+
+    def _scan_routes(self) -> list[AudioRoute]:
+        try:
+            self._routes = list_routes(exclude=(self.aec_cfg.source_name, self.aec_cfg.sink_name))
+        except (AECUnavailable, OSError, subprocess.SubprocessError) as exc:
+            logger.warning("audio routes unavailable: %s", exc)
+            self._routes = []
+        return self._routes
+
+    def audio_route_state(self, rescan: bool = False) -> dict[str, Any]:
+        if rescan or not self._routes:
+            self._scan_routes()
+        return {
+            "type": "audio_route",
+            "current": self._audio_route,
+            "pending": self._route_request,
+            "routes": [r.to_dict() for r in self._routes],
+            "error": self._route_error or None,
+        }
+
+    def set_audio_route(self, route_id: Optional[str]) -> bool:
+        """HUD: switch PAWN's mic + speaker to a guessed card combo (or ``auto``).
+
+        Only PAWN moves (``PULSE_SOURCE`` + its playback sink); the desktop
+        defaults stay. The capture swap runs on the audio thread once it is idle,
+        so a request mid-turn lands when the turn ends. False = unknown route."""
+        route_id = (route_id or ROUTE_AUTO).strip()
+        routes = self._scan_routes()
+        if route_id != ROUTE_AUTO and find_route(routes, route_id) is None:
+            return False
+        if self._thread is None or not self._thread.is_alive():
+            self._apply_audio_route(route_id, live=False)
+            return True
+        self._route_request = route_id
+        self._emit_event(self.audio_route_state())
+        return True
+
+    def _maybe_apply_route(self) -> None:
+        req = self._route_request
+        if req is None or self._state not in (State.IDLE, State.FAULT):
+            return
+        self._route_request = None
+        self._apply_audio_route(req, live=True)
+
+    def _restore_audio_route(self) -> None:
+        saved = self.commands.state_get("core", "audio_route")
+        if not saved or saved == ROUTE_AUTO:
+            return
+        if find_route(self._scan_routes(), str(saved)) is None:
+            logger.info("saved audio route %r not plugged in — using auto", saved)
+            return
+        self._apply_audio_route(str(saved), live=False, persist=False)
+
+    def _set_pulse_source(self, name: Optional[str]) -> None:
+        if name:
+            os.environ["PULSE_SOURCE"] = name
+        else:
+            os.environ.pop("PULSE_SOURCE", None)
+
+    def _apply_audio_route(self, route_id: str, *, live: bool, persist: bool = True) -> None:
+        """Point capture + playback at ``route_id`` (audio thread, or before start)."""
+        route = find_route(self._routes, route_id) if route_id != ROUTE_AUTO else None
+        if route is None:
+            route_id = ROUTE_AUTO
+        logger.info(
+            "audio route -> %s (mic=%s speaker=%s)",
+            route_id, route.source if route else "default", route.sink if route else "default",
+        )
+        if live:
+            self.capture.stop()
+        if self.aec is not None:
+            keep = self.aec.cfg.keep_loaded
+            self.aec.cfg.keep_loaded = False  # the masters change: reload the module
+            self.aec.stop()
+            self.aec.cfg.keep_loaded = keep
+            self.aec = None
+        if route is not None:
+            self.aec_cfg.source_master, self.aec_cfg.sink_master = route.source, route.sink
+            self._set_pulse_source(route.source)
+            routing.set_output_sink(route.sink)
+        else:
+            self.aec_cfg.source_master, self.aec_cfg.sink_master = self._aec_masters
+            self._set_pulse_source(self._env_pulse_source)
+            routing.set_output_sink(None)
+        self.capture = AudioCapture(
+            sample_rate=self.settings.sample_rate,
+            frame_samples=self.settings.frame_samples,
+            device="pulse" if route is not None else self.settings.device,
+        )
+        self.gain = InputGain(self.capture, control=self.settings.gain_control)
+        if live:
+            self._start_aec()  # rebuilds capture on the echo-cancel source when on
+        self._audio_route = route_id
+        self._route_error = ""
+        if live:
+            try:
+                self.capture.start()
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("capture on route %s failed: %s", route_id, exc)
+                self._route_error = str(exc)
+                self._set_state(State.FAULT)
+                self._emit_event({"type": "event", "name": "fault", "message": str(exc)})
+            else:
+                if self._state == State.FAULT:
+                    self._set_state(State.IDLE)
+                self._apply_startup_gain()
+            self.wake.reset()
+            self._last_frame_at = time.monotonic()
+            self._next_status = 0.0
+        if persist:
+            try:
+                self.commands.state_set("core", "audio_route", route_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("could not save the audio route")
+        self._emit_event(self.audio_route_state())
+
     def _apply_startup_gain(self) -> None:
         cfg = self.settings
         if self.gain.backend == "alsa":
@@ -344,6 +526,52 @@ class WakeLoop:
 
     def set_command_enabled(self, name: str, enabled: bool) -> bool:
         return self.commands.set_enabled(name, enabled)
+
+    # ------------------------------------------------------------ language
+
+    def language_state(self) -> dict[str, Any]:
+        tracker = getattr(self, "language", None)
+        if tracker is None:
+            lang = getattr(getattr(self, "ctx", None), "lang", "it")
+            return {"type": "language", "mode": "auto", "current": lang, "allowed": [lang],
+                    "detected": None, "prob": 0.0, "kept": False}
+        return tracker.snapshot()
+
+    def set_language(self, mode: str) -> bool:
+        """HUD / voice: ``auto`` or lock to an allowed language (saved across restarts)."""
+        tracker = getattr(self, "language", None)
+        if tracker is None or not tracker.set_mode(mode):
+            return False
+        self.ctx.lang = tracker.current
+        try:
+            self.commands.state_set("core", "language_lock", tracker.mode)
+        except Exception:  # noqa: BLE001
+            logger.exception("could not save the language lock")
+        return True
+
+    def _restore_language_lock(self) -> None:
+        saved = self.commands.state_get("core", "language_lock")
+        if saved and saved != self.language.mode and self.language.set_mode(str(saved)):
+            self.ctx.lang = self.language.current
+
+    def _lang(self) -> str:
+        ctx = getattr(self, "ctx", None)
+        return ctx.lang if ctx is not None else "it"
+
+    def _on_language(self, snapshot: dict[str, Any]) -> None:
+        self._emit_event(snapshot)
+
+    def _turn_language(self, result: Any) -> str:
+        """Commit the transcript's language as this turn's language."""
+        tracker = getattr(self, "language", None)
+        if tracker is None:
+            return self.ctx.lang
+        from pawn_assistant.lang import SHORT_CLIP_S
+
+        short = float(getattr(result, "duration_ms", 0.0) or 0.0) < SHORT_CLIP_S * 1000.0
+        lang = tracker.commit(getattr(result, "language", None), getattr(result, "language_prob", 0.0), short=short)
+        self.ctx.lang = lang
+        return lang
 
     def ui_action(self, widget_id: str, action: str, data: Optional[dict[str, Any]] = None) -> bool:
         return self.commands.ui_action(widget_id, action, data)
@@ -429,6 +657,9 @@ class WakeLoop:
             "sample_rate": self.settings.sample_rate,
             "stream_rate": self.capture.device_info.stream_rate,
             "wake_paused": self.wake_paused,
+            "wake_pause_reason": self.wake_pause_reason,
+            "wake_override": self.wake_override,
+            "recording_active": self.recording_active,
             **self.backend_status(),
         }
 
@@ -456,10 +687,130 @@ class WakeLoop:
                 out[key] = describe()
         return out
 
-    def set_wake_paused(self, paused: bool) -> None:
-        self.wake_paused = bool(paused)
+    # ------------------------------------------------------------ listen mode
+
+    @property
+    def wake_paused(self) -> bool:
+        """The wake word is not scored (HUD / tray pause, or a recording runs)."""
+        return self.wake_pause_reason is not None
+
+    @wake_paused.setter
+    def wake_paused(self, value: bool) -> None:  # legacy: same as an override
+        self._listen_override = bool(value)
+
+    @property
+    def wake_override(self) -> Optional[bool]:
+        """None = follow the recorder; True / False = forced paused / live."""
+        return self._listen_override
+
+    @property
+    def recording_active(self) -> bool:
+        """A recording that mutes PAWN (per ``listen.mute_while_recording``) runs."""
+        mode = getattr(getattr(self, "settings", None), "recording_mute_mode", "manual")
+        if mode == "off":
+            return False
+        return bool(self._rec_manual or (mode == "manual+ambient" and self._rec_ambient))
+
+    @property
+    def wake_pause_reason(self) -> Optional[str]:
+        """``"user"`` (forced pause), ``"recording"`` (auto) or None (listening)."""
+        override = self._listen_override
+        if override is not None:
+            return "user" if override else None
+        return "recording" if self.recording_active else None
+
+    def set_wake_paused(self, paused: Optional[bool]) -> None:
+        """HUD / tray override: True = pause, False = listen, None = follow recordings."""
+        self._listen_override = None if paused is None else bool(paused)
         self._next_status = 0.0  # tell clients on the next meter tick
-        logger.info("wake word %s", "paused" if paused else "resumed")
+        logger.info(
+            "wake word %s (%s)",
+            "paused" if self.wake_paused else "listening",
+            "auto" if paused is None else "override",
+        )
+
+    def set_recording(self, manual: bool, ambient: bool = False) -> None:
+        """Recorder → loop. A take starting or stopping drops any override, so
+        every take mutes PAWN and its end brings it back."""
+        before = self.recording_active
+        self._rec_manual, self._rec_ambient = bool(manual), bool(ambient)
+        if self.recording_active != before:
+            self._listen_override = None
+            self._next_status = 0.0
+            logger.info("recording %s — listen mode follows it", "started" if self.recording_active else "ended")
+
+    # ------------------------------------------------------- HUD stop / typing
+
+    def stop_speaking(self) -> bool:
+        """HUD "stop": cut the reply now and end the turn in IDLE (no re-listen)."""
+        if self._state not in _BUSY_STATES:
+            return False
+        logger.info("stop speaking (HUD) in %s", self._state.value)
+        self._hush = True
+        self._barge.set()  # kills playback, skips the remaining sentences
+        self._emit_event({"type": "event", "name": "hushed"})
+        return True
+
+    def submit_text(self, text: str, *, source: str = "ui") -> bool:
+        """HUD prompt dock: run ``text`` like a transcript (queued for the audio
+        thread, which owns state changes). False when PAWN is busy."""
+        text = (text or "").strip()
+        if not text or self.router is None:
+            return False
+        if not self._typed_ready():
+            return False
+        try:
+            self._typed.put_nowait(text)
+        except queue.Full:
+            return False
+        return True
+
+    def _typed_ready(self) -> bool:
+        in_followup = self._followup and self._state == State.LISTEN and not self._heard_speech
+        if self._state not in (State.IDLE, State.STIR) and not in_followup:
+            return False
+        return not (self._asr_thread is not None and self._asr_thread.is_alive())
+
+    def _maybe_run_typed(self) -> None:
+        """Audio thread: start a queued typed prompt between turns."""
+        typed = getattr(self, "_typed", None)
+        if typed is None or typed.empty() or not self._typed_ready():
+            return
+        try:
+            text = typed.get_nowait()
+        except queue.Empty:
+            return
+        if self._state == State.LISTEN:
+            self.capture.stop_utt_record()
+        self._reset_turn(debounce_ms=0)
+        self._set_state(State.BUSY)
+
+        def _worker() -> None:
+            try:
+                self._emit_event(
+                    {
+                        "type": "event",
+                        "name": "transcript",
+                        "text": text,
+                        "duration_ms": 0,
+                        "infer_ms": 0,
+                        "rtf": 0,
+                        "source": "typed",
+                        "language": self._lang(),
+                    }
+                )
+                self._run_command(text)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("typed prompt failed")
+                self._emit_event({"type": "event", "name": "fault", "message": f"prompt: {exc}"})
+            finally:
+                self._after_turn()
+
+        self._clear_barge()
+        self._typed_turn = True
+        self._silent_turn = self.wake_pause_reason == "recording"  # never talk into a take
+        self._asr_thread = threading.Thread(target=_worker, name="pawn-typed", daemon=True)
+        self._asr_thread.start()
 
     def _publish_meter(self, payload: dict[str, Any]) -> None:
         try:
@@ -518,6 +869,7 @@ class WakeLoop:
     def _run(self) -> None:
         frame_ms = self.settings.frame_ms
         while not self._stop.is_set():
+            self._maybe_apply_route()
             frame = self.capture.read(timeout=0.5)
             if frame is None:
                 if (
@@ -537,6 +889,7 @@ class WakeLoop:
                         self._emit_event(
                             {"type": "event", "name": "fault", "message": str(exc)}
                         )
+                self._maybe_run_typed()
                 self._emit_meter()
                 continue
             self._last_frame_at = time.monotonic()
@@ -554,6 +907,7 @@ class WakeLoop:
                 time.sleep(0.5)
                 self._return_to_idle()
             self._maybe_play_alert()
+            self._maybe_run_typed()
             self._emit_meter()
 
     def _handle_frame(self, frame: np.ndarray, frame_ms: float) -> None:
@@ -561,7 +915,7 @@ class WakeLoop:
         muted = time.monotonic() < self._wake_mute_until
 
         if self._state in _BUSY_STATES:
-            if self._state == State.SPEAK and self.barge_in_ready:
+            if self._state == State.SPEAK and self.barge_in_ready and not self.wake_paused:
                 self._score_barge_in(frame)
             else:
                 # No AEC: never score PAWN's own voice.
@@ -792,10 +1146,21 @@ class WakeLoop:
             except Exception:  # noqa: BLE001
                 logger.exception("streaming ASR finish failed")
                 result = None
-            if result is not None and (result.text or not self.stream_asr.cfg.fallback_whisper):
+            if result is not None and not self._stream_final_ok():
+                # The streaming model knows one language: with several allowed,
+                # its text is only a HUD preview and Whisper decodes the turn.
+                result = None
+            elif result is not None and (result.text or not self.stream_asr.cfg.fallback_whisper):
                 return result, "zipformer"
-            logger.info("streaming result empty — Whisper fallback")
+            else:
+                logger.info("streaming result empty — Whisper fallback")
         return self.asr.transcribe(audio, sample_rate=self.settings.sample_rate), "whisper"
+
+    def _stream_final_ok(self) -> bool:
+        tracker = getattr(self, "language", None)
+        if tracker is None or not tracker.multilingual:
+            return True
+        return tracker.mode == tracker.cfg.default  # locked to the default language
 
     def _maybe_dump_near_miss(self) -> None:
         if self.debug is None:
@@ -885,6 +1250,7 @@ class WakeLoop:
 
     def _begin_transcribe(self) -> None:
         streamed = bool(getattr(self, "_streaming", False))
+        followup = bool(getattr(self, "_followup", False))
         self._streaming = False  # the worker owns the stream from here
         audio = self._utt_audio_16k()
         self._utterance = []
@@ -935,6 +1301,7 @@ class WakeLoop:
                     self._harvest_resolve("false_wake", reason="too_short")
                 else:
                     result, engine = self._transcribe(audio, streamed)
+                    lang = self._turn_language(result) if result.text else self._lang()
                     self._emit_event(
                         {
                             "type": "event",
@@ -944,9 +1311,16 @@ class WakeLoop:
                             "infer_ms": round(result.infer_ms, 1),
                             "rtf": round(result.rtf, 3),
                             "engine": engine,
+                            "language": lang,
+                            "detected": getattr(result, "language", None),
+                            "language_prob": round(float(getattr(result, "language_prob", 0.0) or 0.0), 3),
                         }
                     )
-                    if result.text:
+                    if result.text and followup and is_followup_noise(result.text):
+                        logger.info("follow-up noise %r — still listening", result.text)
+                        self._followup_noise = True
+                        self._harvest_resolve("false_wake", reason="followup_noise")
+                    elif result.text:
                         intent = self._run_command(result.text)
                         label = "unsure" if intent == "unknown" else "confirmed"
                         self._harvest_resolve(label, text=result.text, intent=intent)
@@ -961,6 +1335,8 @@ class WakeLoop:
                 self._after_turn()
 
         self._clear_barge()  # a late barge from the previous reply must not mute this one
+        self._typed_turn = False
+        self._silent_turn = False
         self._asr_thread = threading.Thread(
             target=_worker, name="pawn-asr", daemon=True
         )
@@ -988,14 +1364,15 @@ class WakeLoop:
         keeps generating; if no valid first sentence comes in time, the
         canonical text is spoken instead.
         """
+        lang = self._lang()
         if self.phraser is None or not self.phraser.applies(intent) or not canonical:
-            self._say(canonical, kind=kind)
+            self._say(canonical, kind=kind, lang=_text_lang(canonical, lang))
             return
         self._set_state(State.SPEAK)
         stats = PhraseStats()
         spoken: list[str] = []
         try:
-            for sentence in self.phraser.sentences(intent, user_text, canonical, stats):
+            for sentence in self.phraser.sentences(intent, user_text, canonical, stats, lang=lang):
                 if self._barged():
                     stats.reason = "barge-in"
                     break
@@ -1017,7 +1394,7 @@ class WakeLoop:
             return
         if not spoken:
             logger.info("phrasing fell back to canonical (%s)", stats.reason)
-            self._say(canonical, kind=kind, phrased=False)
+            self._say(canonical, kind=kind, phrased=False, lang=_text_lang(canonical, lang))
         else:
             logger.info(
                 "phrased %r → %r (first %.0f ms, total %.0f ms%s)",
@@ -1032,9 +1409,12 @@ class WakeLoop:
         kind: str = "reply",
         full: Optional[str] = None,
         seq: int = 0,
+        lang: Optional[str] = None,
         **extra: Any,
     ) -> None:
-        """Synthesize + play ``text``; the event carries ``full`` (reply so far)."""
+        """Synthesize + play ``text``; the event carries ``full`` (reply so far).
+
+        ``lang`` picks the voice (default: the turn's language)."""
         if not text or self._barged():
             return
         self._set_state(State.SPEAK)
@@ -1047,11 +1427,12 @@ class WakeLoop:
             "tts_ms": 0.0,
             **extra,
         }
-        if self.tts is None:
+        if self.tts is None or self._silent_turn:
+            payload["silent"] = bool(self._silent_turn)
             self._emit_event(payload)
             return
         try:
-            speech = self.tts.synthesize(text)
+            speech = self.tts.synthesize(text, lang or self._lang())
             payload["tts_ms"] = round(speech.synth_ms, 1)
             self._emit_event(payload)
             if self._barged():
@@ -1084,6 +1465,22 @@ class WakeLoop:
 
     def _after_turn(self) -> None:
         """End of a spoken turn: keep the mic open while a command holds the floor."""
+        typed, self._typed_turn, self._silent_turn = self._typed_turn, False, False
+        noise, self._followup_noise = self._followup_noise, False
+        if self._hush:
+            # HUD stop: no beep, no re-listen, and the conversation is over.
+            self._hush = False
+            self._clear_barge()
+            ctx = getattr(self, "ctx", None)
+            if ctx is not None and ctx.floor is not None:
+                logger.info("stop speaking: %s releases the floor", ctx.floor)
+                ctx.floor = None
+            self._return_to_idle()
+            return
+        if typed and not self._barged():
+            # Typed in the dock: the mic never opens by itself.
+            self._return_to_idle()
+            return
         if self._barged() and not self._stop.is_set():
             self._barge.clear()
             self._barge_listen()
@@ -1091,21 +1488,33 @@ class WakeLoop:
         if not self._floor_active() or self._stop.is_set():
             self._return_to_idle()
             return
+        if noise:
+            # Noise in the follow-up window: keep listening for what is left of it.
+            left_ms = (self._followup_deadline - time.monotonic()) * 1000.0
+            if left_ms < 1000.0:
+                self._on_followup_timeout()
+                return
+            self._follow_up_listen(wait_ms=left_ms, beep=False)
+            return
         self._follow_up_listen()
 
-    def _follow_up_listen(self) -> None:
+    def _follow_up_listen(self, *, wait_ms: Optional[float] = None, beep: bool = True) -> None:
         """Re-open the mic without the wake word (conversation mode)."""
         self._reset_turn(debounce_ms=0)
         self._followup = True
-        self._listen_wait_ms = max(1000.0, float(self.ctx.floor_listen_ms))
+        if wait_ms is None:
+            wait_ms = float(self.ctx.floor_listen_ms)
+        self._listen_wait_ms = max(1000.0, wait_ms)
+        self._followup_deadline = time.monotonic() + self._listen_wait_ms / 1000.0
         self._set_state(State.AWAKE)
-        self._emit_event({"type": "event", "name": "beep", "kind": "followup"})
-        play_beep(
-            sample_rate=self.settings.sample_rate,
-            freq_hz=self.settings.beep_freq_hz * 1.25,
-            duration_ms=max(60, int(self.settings.beep_duration_ms * 0.6)),
-            volume=self.settings.beep_volume * 0.6,
-        )
+        if beep:
+            self._emit_event({"type": "event", "name": "beep", "kind": "followup"})
+            play_beep(
+                sample_rate=self.settings.sample_rate,
+                freq_hz=self.settings.beep_freq_hz * 1.25,
+                duration_ms=max(60, int(self.settings.beep_duration_ms * 0.6)),
+                volume=self.settings.beep_volume * 0.6,
+            )
         self._wake_mute_until = time.monotonic() + (self.settings.beep_mute_ms / 1000.0)
         self.capture.drain()
         self.capture.start_utt_record()
@@ -1118,6 +1527,7 @@ class WakeLoop:
             # holder its usual timeout instead of dropping to IDLE.
             self._followup = True
             self._listen_wait_ms = max(1000.0, float(self.ctx.floor_listen_ms))
+            self._followup_deadline = time.monotonic() + self._listen_wait_ms / 1000.0
         self._set_state(State.AWAKE)
         self._emit_event({"type": "event", "name": "beep", "kind": "barge"})
         play_beep(
@@ -1164,9 +1574,14 @@ class WakeLoop:
             return
         self._set_state(State.SPEAK)
 
+        if alert.lang:
+            self.ctx.lang = alert.lang  # speak it in the language it was asked in
+
+        silent = self.wake_pause_reason == "recording"  # never talk into a take
+
         def _alert() -> None:
             try:
-                for _ in range(max(0, alert.beeps)):
+                for _ in range(max(0, alert.beeps) if not silent else 0):
                     if self._barged():
                         break
                     play_beep(
@@ -1181,5 +1596,7 @@ class WakeLoop:
                 self._after_turn()
 
         self._clear_barge()
+        self._typed_turn = False
+        self._silent_turn = silent
         self._asr_thread = threading.Thread(target=_alert, name="pawn-alert", daemon=True)
         self._asr_thread.start()

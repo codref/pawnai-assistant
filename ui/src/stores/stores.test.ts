@@ -215,3 +215,158 @@ describe("ambient in the transcript", () => {
     expect(log.entries.map((e) => e.ambient?.id ?? e.text)).toEqual(["now", "cur", "old"]);
   });
 });
+
+describe("language", () => {
+  const msg = (over: Record<string, unknown> = {}) => ({
+    type: "language" as const,
+    mode: "auto",
+    current: "it",
+    allowed: ["it", "en", "fr"],
+    detected: "fr",
+    prob: 0.52,
+    kept: true,
+    ...over,
+  });
+
+  it("tracks auto / lock and flags a kept low-confidence detection", async () => {
+    const { useLanguage } = await import("./language");
+    const lang = useLanguage();
+    lang.apply(msg());
+    expect(lang.steerable).toBe(true);
+    expect(lang.locked).toBe(false);
+    expect(lang.kept).toBe(true);
+    lang.apply(msg({ mode: "en", current: "en", detected: "en", prob: 1, kept: false }));
+    expect(lang.locked).toBe(true);
+    expect(lang.kept).toBe(false);
+    lang.apply(msg({ allowed: ["it"] }));
+    expect(lang.steerable).toBe(false);
+  });
+
+  it("sends set_language only on a change", async () => {
+    const { useLanguage } = await import("./language");
+    const sent: Record<string, unknown>[] = [];
+    vi.spyOn(socket, "send").mockImplementation((m) => (sent.push(m), true));
+    const lang = useLanguage();
+    lang.apply(msg());
+    lang.set("auto");
+    lang.set("en");
+    expect(sent).toEqual([{ type: "set_language", mode: "en" }]);
+  });
+
+  it("tags transcript lines with the turn language", async () => {
+    const { langTag } = await import("@/lib/hud");
+    expect(langTag({ text: "ciao", language: "it", detected: "it", language_prob: 0.9 })).toBe("IT · ");
+    expect(langTag({ text: "ok", language: "it", detected: "en", language_prob: 0.41 })).toBe("IT (heard EN 41%) · ");
+    expect(langTag({ text: "", language: "it" })).toBe("");
+    expect(langTag({ text: "x" })).toBe("");
+  });
+});
+
+describe("listen", () => {
+  const spy = () => {
+    const sent: Record<string, unknown>[] = [];
+    vi.spyOn(socket, "send").mockImplementation((m) => (sent.push(m), true));
+    return sent;
+  };
+
+  it("mirrors the status and toggles back to auto when that is what auto would pick", async () => {
+    const { useListen } = await import("./listen");
+    const tel = useTelemetry();
+    const listen = useListen();
+    const sent = spy();
+    tel.applyStatus({ wake_paused: true, wake_pause_reason: "recording", wake_override: null, recording_active: true });
+    expect(listen.paused).toBe(true);
+    expect(listen.reason).toBe("recording");
+    listen.toggle(); // listen during the take: an override
+    tel.applyStatus({ wake_paused: false, wake_pause_reason: null, wake_override: false, recording_active: true });
+    listen.toggle(); // mute again = what the recording wants: back to auto
+    tel.applyStatus({ wake_paused: false, wake_pause_reason: null, wake_override: null, recording_active: false });
+    listen.toggle(); // no take: a plain mute
+    expect(sent).toEqual([
+      { type: "set_listen", paused: false },
+      { type: "set_listen", paused: null },
+      { type: "set_listen", paused: true },
+    ]);
+  });
+
+  it("sends stop_speaking only while PAWN is busy", async () => {
+    const { useListen } = await import("./listen");
+    const tel = useTelemetry();
+    const listen = useListen();
+    const sent = spy();
+    expect(listen.stopSpeaking()).toBe(false);
+    tel.setState("SPEAK");
+    expect(listen.stopSpeaking()).toBe(true);
+    expect(sent).toEqual([{ type: "stop_speaking" }]);
+  });
+});
+
+describe("prompt", () => {
+  it("sends trimmed prompts and quick drops, filters presets by recording", async () => {
+    const { usePrompt, DROP_PREFIX } = await import("./prompt");
+    const sent: Record<string, unknown>[] = [];
+    vi.spyOn(socket, "send").mockImplementation((m) => (sent.push(m), true));
+    const p = usePrompt();
+    expect(p.send("   ")).toBe(false);
+    p.send("  che ore sono ");
+    p.drop("comprare il latte");
+    expect(sent).toEqual([
+      { type: "prompt", text: "che ore sono" },
+      { type: "prompt", text: `${DROP_PREFIX}comprare il latte` },
+    ]);
+    p.setPresets([
+      { label: "Time", text: "che ore sono", when: "always" },
+      { label: "Mark", text: "nota: punto importante", when: "recording" },
+      { label: "Radio", text: "accendi la radio", when: "idle" },
+    ]);
+    expect(p.visible(true).map((x) => x.label)).toEqual(["Time", "Mark"]);
+    expect(p.visible(false).map((x) => x.label)).toEqual(["Time", "Radio"]);
+  });
+});
+
+describe("audio route", () => {
+  const route = (id: string, label: string, kind: string) => ({ id, label, kind, sink: `${id}.out`, source: `${id}.in`, sink_label: "", source_label: "" });
+  const msg = (over: Record<string, unknown> = {}) => ({
+    type: "audio_route" as const,
+    current: "auto",
+    pending: null,
+    error: null,
+    routes: [route("usb-Jabra", "Jabra Speak2 55 MS", "speakerphone"), route("usb-Logi", "Logitech USB Headset", "headset")],
+    ...over,
+  });
+
+  it("tracks current / pending and labels the chip", async () => {
+    const { useAudioRoute, shortLabel } = await import("./audioRoute");
+    const audio = useAudioRoute();
+    audio.apply(msg());
+    expect(audio.current).toBeNull();
+    expect(shortLabel(audio.current)).toBe("AUTO");
+    audio.apply(msg({ current: "usb-Jabra", pending: "usb-Logi" }));
+    expect(shortLabel(audio.current)).toBe("JABRA");
+    expect(audio.pending?.kind).toBe("headset");
+  });
+
+  it("cycles the detected combos and rescans with id null", async () => {
+    const { useAudioRoute } = await import("./audioRoute");
+    const sent: Record<string, unknown>[] = [];
+    vi.spyOn(socket, "send").mockImplementation((m) => (sent.push(m), true));
+    const audio = useAudioRoute();
+    audio.apply(msg());
+    audio.cycle(); // auto → first combo
+    audio.apply(msg({ current: "usb-Jabra" }));
+    audio.cycle(); // → headset
+    audio.apply(msg({ current: "usb-Logi" }));
+    audio.cycle(); // wraps
+    audio.set("usb-Jabra"); // already pending/current? no: current is Logi
+    audio.apply(msg({ current: "usb-Jabra" }));
+    audio.set("usb-Jabra"); // no-op
+    audio.rescan();
+    expect(sent).toEqual([
+      { type: "set_audio_route", id: "usb-Jabra" },
+      { type: "set_audio_route", id: "usb-Logi" },
+      { type: "set_audio_route", id: "usb-Jabra" },
+      { type: "set_audio_route", id: "usb-Jabra" },
+      { type: "set_audio_route", id: null },
+    ]);
+  });
+});

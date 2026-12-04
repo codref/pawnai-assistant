@@ -105,12 +105,22 @@ def make_llm(settings: Any, intents: Iterable[Any], hub: RemoteHub | None = None
     return FallbackLLM(backends, local_standby=hub.cfg.local_standby)
 
 
+def _languages(settings: Any) -> Any:
+    fn = getattr(settings, "language_settings", None)
+    if callable(fn):
+        return fn()
+    from pawn_assistant.lang import LanguageSettings
+
+    return LanguageSettings.from_settings(settings)
+
+
 def make_tts(settings: Any, hub: RemoteHub | None = None, **overrides: Any) -> Any:
-    from pawn_assistant.audio.tts import PiperTTS
+    from pawn_assistant.audio.tts import PiperTTS, PiperVoices
 
     hub = hub or RemoteHub.from_settings(settings)
+    langs = _languages(settings)
 
-    def _local() -> PiperTTS:
+    def _local() -> Any:
         kw = {
             "voice": settings.tts_voice,
             "length_scale": settings.tts_length_scale,
@@ -119,7 +129,12 @@ def make_tts(settings: Any, hub: RemoteHub | None = None, **overrides: Any) -> A
             "speaker_id": settings.tts_speaker_id,
         }
         kw.update(overrides)
-        return PiperTTS(**kw)
+        if not langs.explicit or "voice" in overrides:
+            return PiperTTS(**kw)
+        # One Piper voice per language; the default language's voice leads.
+        kw["voice"] = langs.voice(langs.default) or kw["voice"]
+        rest = {k: v for k, v in kw.items() if k != "voice"}
+        return PiperVoices(PiperTTS(**kw), langs.voice, **rest)
 
     if hub.cfg.tts == (LOCAL,):
         return _local()
@@ -127,7 +142,13 @@ def make_tts(settings: Any, hub: RemoteHub | None = None, **overrides: Any) -> A
 
     speed = 1.0 / float(settings.tts_length_scale or 1.0)
     backends = [
-        RemoteTTS(hub.gates["tts"], voice=hub.cfg.remote_voice, speed=speed, language=settings.reply_language)
+        RemoteTTS(
+            hub.gates["tts"],
+            voice=hub.cfg.remote_voice,
+            speed=speed,
+            language=langs.default if langs.explicit else settings.reply_language,
+            voice_for=langs.remote_voice if langs.explicit else None,
+        )
         if name == REMOTE
         else _Local(_local())
         for name in hub.cfg.tts
@@ -135,10 +156,14 @@ def make_tts(settings: Any, hub: RemoteHub | None = None, **overrides: Any) -> A
     return FallbackTTS(backends)
 
 
-def make_asr(settings: Any, hub: RemoteHub | None = None) -> Any:
+def make_asr(settings: Any, hub: RemoteHub | None = None, tracker: Any = None) -> Any:
+    """Remote-first command ASR. ``tracker`` (``LanguageTracker``) makes it
+    multilingual: forced language when locked, else language ID among the
+    allowed set, with each language's own prompt."""
     from pawn_assistant.pipeline.asr import WhisperASR
 
     hub = hub or RemoteHub.from_settings(settings)
+    prompts = tracker.cfg.prompt if tracker is not None else None
 
     def _local() -> WhisperASR:
         return WhisperASR(
@@ -148,6 +173,8 @@ def make_asr(settings: Any, hub: RemoteHub | None = None) -> Any:
             language=settings.asr_language,
             initial_prompt=settings.asr_initial_prompt,
             vad_filter=settings.asr_vad_filter,
+            tracker=tracker,
+            prompts=prompts,
         )
 
     if hub.cfg.asr == (LOCAL,):
@@ -160,6 +187,8 @@ def make_asr(settings: Any, hub: RemoteHub | None = None) -> Any:
             model=hub.cfg.asr_model,
             language=settings.asr_language,
             initial_prompt=settings.asr_initial_prompt,
+            tracker=tracker,
+            prompts=prompts,
         )
         if name == REMOTE
         else _Local(_local())

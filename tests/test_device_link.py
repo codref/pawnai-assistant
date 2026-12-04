@@ -207,10 +207,9 @@ def test_wake_asks_server_for_rolling_session_once(pawn) -> None:
     assert {c["conversation"] for c in cmd.client.calls} == {"voice:dev-laptop:20261130080000"}
 
     router.handle("fine conversazione")
-    cmd.client.session_reply = {**cmd.client.session_reply, "resumed": True, "turns": 2}
     assert router.handle("parliamo").reply == "Riprendiamo. Dimmi."
     router.handle("come mi chiamo?")
-    assert len(cmd.client.sessions) == 2
+    assert len(cmd.client.sessions) == 1  # the topic is cached, not looked up per wake
     assert cmd.client.calls[-1]["conversation"] == "voice:dev-laptop:20261130080000"
     assert [t["who"] for t in ctx.ui.data(CHAT_WIDGET)["turns"]] == ["you", "pawn", "you", "pawn", "you", "pawn"]
 
@@ -221,6 +220,8 @@ def test_server_rollover_starts_a_fresh_transcript(pawn) -> None:
     router.handle("ciao")
     router.handle("fine conversazione")
     cmd.client.session_reply = {"conversation": "voice:dev-laptop:20261201090000", "resumed": False, "turns": 0}
+    cmd.clock = lambda: 100_000.0
+    cmd.last_turn_at = 100_000.0 - 9 * 3600  # idled out: the next start asks again
     router.handle("parliamo")
     assert cmd.conversation == "voice:dev-laptop:20261201090000"
     assert ctx.ui.data(CHAT_WIDGET)["turns"] == []
@@ -306,13 +307,20 @@ def test_unlock_with_phone_denied_or_missing(pawn) -> None:
     assert router.handle("sblocca col telefono").reply == "Nessun telefono può confermare."
 
 
-def test_unlock_ignored_after_conversation_ended(pawn) -> None:
+def test_phone_unlock_applies_to_its_topic_only(pawn) -> None:
     ctx, router, cmd, jobs = pawn
     router.handle("sblocca col telefono")
     conv = cmd.conversation
-    router.handle("fine conversazione")
+    router.handle("fine conversazione")  # same topic: the approval still counts
     cmd.client.statuses = [{"status": "approved", "minutes": 15}]
     assert cmd.wait_access(ctx, "ar1", conv) == "approved"
+    assert cmd.access == "full"
+
+    cmd.lock({}, ctx)
+    cmd.client.session_reply = {"conversation": "voice:dev-laptop:20261201090000", "resumed": False, "turns": 0}
+    router.handle("nuova conversazione")  # another topic meanwhile: grant nothing
+    cmd.client.statuses = [{"status": "approved", "minutes": 15}]
+    assert cmd.wait_access(ctx, "ar2", conv) == "approved"
     assert cmd.access == "chat"
 
 

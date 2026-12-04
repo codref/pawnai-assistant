@@ -5,8 +5,9 @@ Protocol (pawnai ``docs/EDGE_PROTOCOL.md``):
 * ``POST /v1/pawn/edge/intent`` ``{system, text, schema, model?}`` → ``{content, model, ms}``
 * ``POST /v1/pawn/edge/phrase`` ``{messages, temperature, top_p, max_tokens, stop?, model?}``
   → SSE ``delta {text}`` … ``done {model}`` | ``error {message}``
-* ``POST /v1/pawn/edge/asr`` multipart ``file`` (16 kHz WAV), ``language``, ``prompt``, ``model``
-  → ``{text, ms, model}``
+* ``POST /v1/pawn/edge/asr`` multipart ``file`` (16 kHz WAV), ``language``, ``prompt``, ``model``,
+  ``languages`` (comma list: language ID restricted to these), ``prompts`` (JSON per language)
+  → ``{text, ms, model, language?, language_prob?}``
 * ``POST /v1/pawn/edge/warm`` ``{parts}`` → ``{ok}``
 * ``POST /v1/audio/speech`` (existing, Kokoro) with ``response_format=pcm`` → s16le 24 kHz mono
 * ``GET /v1/pawn/models`` (existing) — catalog ids to pick a model per role
@@ -21,7 +22,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, Optional
 
 from pawn_assistant.backends.config import Timeouts
 from pawn_assistant.commands.builtin.pawn.client import USER_AGENT, iter_sse
@@ -161,10 +162,29 @@ class EdgeClient:
         if not produced:
             raise EdgeError(f"{model or 'remote model'} returned no text")
 
-    def asr(self, wav: bytes, *, language: str = "", prompt: str = "", model: str = "") -> dict:
+    def asr(
+        self,
+        wav: bytes,
+        *,
+        language: str = "",
+        prompt: str = "",
+        model: str = "",
+        languages: str = "",
+        prompts: Optional[dict[str, str]] = None,
+    ) -> dict:
+        """``languages`` = comma list the server restricts language ID to (no
+        ``language``); ``prompts`` = JSON per-language prompt to decode with. The
+        reply carries ``language`` / ``language_prob`` when the server supports it."""
         boundary = uuid.uuid4().hex
         parts: list[bytes] = []
-        for name, value in (("language", language), ("prompt", prompt), ("model", model)):
+        fields = (
+            ("language", language),
+            ("prompt", prompt),
+            ("model", model),
+            ("languages", languages),
+            ("prompts", json.dumps(prompts, ensure_ascii=False) if prompts else ""),
+        )
+        for name, value in fields:
             if value:
                 parts.append(
                     f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()

@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
@@ -19,6 +19,10 @@ class TranscriptResult:
     text: str
     duration_ms: float
     infer_ms: float
+    # Language the text was decoded in (None = unknown, e.g. an old server).
+    language: Optional[str] = None
+    # Confidence of that language (renormalised over the allowed set).
+    language_prob: float = 0.0
 
     @property
     def rtf(self) -> float:
@@ -38,23 +42,42 @@ def _is_prompt_echo(text: str, prompt: str) -> bool:
 _HALLUCINATIONS = frozenset(
     {
         "sottotitoli creati dalla comunità amara",
+        "sottotitoli creati dalla comunità amara.org",
         "sottotitoli e review a cura di qtss",
-        "thanks for watching",
-        "thank you",
-        "thank you for watching",
         "sottotitoli a cura di qtss",
+        "thanks for watching",
+        "thanks for watching!",
+        "thank you for watching",
+        "thank you for watching.",
+        "sous-titres réalisés par la communauté d'amara.org",
+        "sous-titrage st' 501",
+        "merci d'avoir regardé cette vidéo !",
+        "untertitel im auftrag des zdf, 2017",
+        "untertitel der amara.org-community",
+        "untertitelung des zdf, 2020",
+        "subtítulos realizados por la comunidad de amara.org",
+        "subtítulos por la comunidad de amara.org",
+        "gracias por ver el video.",
+        "legendas pela comunidade amara.org",
     }
 )
 
 
-def clean_transcript(text: str, initial_prompt: str = "") -> str:
+# Real phrases in English, stock hallucinations when decoding anything else.
+_HALLUCINATIONS_UNLESS_EN = frozenset({"thank you", "thanks"})
+
+
+def clean_transcript(text: str, initial_prompt: str = "", language: Optional[str] = None) -> str:
     """Drop Whisper prompt echoes and stock hallucinations (local or remote decode)."""
     text = (text or "").strip()
     # On silence/noise Whisper may parrot the prompt back.
     if initial_prompt and _is_prompt_echo(text, initial_prompt):
         return ""
     # Drop Whisper hallucinations that appear on short/noisy tails.
-    if text.lower() in _HALLUCINATIONS:
+    low = text.lower()
+    if low in _HALLUCINATIONS or low.rstrip(".!") in _HALLUCINATIONS:
+        return ""
+    if language != "en" and low.rstrip(".!") in _HALLUCINATIONS_UNLESS_EN:
         return ""
     return text
 
@@ -70,6 +93,8 @@ class WhisperASR:
         language: Optional[str] = None,
         initial_prompt: str = "",
         vad_filter: bool = True,
+        tracker: Any = None,
+        prompts: Any = None,
     ) -> None:
         self.model_size = model_size
         self.compute_type = compute_type
@@ -78,6 +103,10 @@ class WhisperASR:
         self.language = language
         self.initial_prompt = initial_prompt.strip()
         self.vad_filter = vad_filter
+        # Multilingual: a ``LanguageTracker`` decides forced language vs detection
+        # among the allowed set; ``prompts(lang)`` gives that language's prompt.
+        self.tracker = tracker
+        self.prompts = prompts
         self._model = None
         self._lock = threading.Lock()
         self._last_used = 0.0
@@ -134,21 +163,75 @@ class WhisperASR:
         duration_ms = 1000.0 * len(wav) / float(sample_rate)
         t0 = time.perf_counter()
         with self._lock:
-            segments, _info = self._model.transcribe(
+            language, prob = self._pick_language(wav)
+            prompt = self._prompt_for(language)
+            segments, info = self._model.transcribe(
                 wav,
-                language=self.language,
+                language=language,
                 beam_size=3,
                 best_of=3,
                 vad_filter=self.vad_filter,
                 vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 200},
-                initial_prompt=self.initial_prompt or None,
+                initial_prompt=prompt or None,
                 condition_on_previous_text=False,
                 without_timestamps=True,
             )
-            text = clean_transcript(
-                " ".join(seg.text.strip() for seg in segments), self.initial_prompt
-            )
+            text = " ".join(seg.text.strip() for seg in segments)
+            if language is None:  # free autodetect: report what Whisper chose
+                language = getattr(info, "language", None)
+                prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+            text = clean_transcript(text, prompt, language)
             self._last_used = time.monotonic()
         infer_ms = (time.perf_counter() - t0) * 1000.0
         self._schedule_unload()
-        return TranscriptResult(text=text, duration_ms=duration_ms, infer_ms=infer_ms)
+        return TranscriptResult(
+            text=text, duration_ms=duration_ms, infer_ms=infer_ms, language=language, language_prob=prob
+        )
+
+    def _prompt_for(self, language: Optional[str]) -> str:
+        if self.prompts is not None and language:
+            return (self.prompts(language) or "").strip()
+        return self.initial_prompt
+
+    @staticmethod
+    def _speech_seconds(wav: np.ndarray, vad: Any) -> float:
+        """Seconds of actual speech (Silero, as faster-whisper's own filter):
+        a one-word command in a 3 s clip is still a short clip."""
+        try:
+            from faster_whisper.vad import get_speech_timestamps
+
+            spans = get_speech_timestamps(wav, vad)
+        except Exception:  # noqa: BLE001
+            return len(wav) / 16_000.0
+        return sum(s["end"] - s["start"] for s in spans) / 16_000.0
+
+    def _pick_language(self, wav: np.ndarray) -> tuple[Optional[str], float]:
+        """(language to decode in, its probability). None = let Whisper detect freely."""
+        if self.tracker is None:
+            return self.language, 1.0 if self.language else 0.0
+        forced, candidates = self.tracker.asr_plan()
+        if forced or not candidates:
+            return forced, 1.0 if forced else 0.0
+        try:
+            from faster_whisper.vad import VadOptions
+
+            # detect_language (unlike transcribe) wants VadOptions, not a dict.
+            vad = VadOptions(min_silence_duration_ms=300, speech_pad_ms=200)
+            _lang, _p, all_probs = self._model.detect_language(
+                wav, vad_filter=self.vad_filter, vad_parameters=vad
+            )
+        except Exception as exc:  # noqa: BLE001 — e.g. VAD found no speech at all
+            logger.warning("language detection failed (%s) — using %s", exc, self.tracker.prior())
+            return self.tracker.prior(), 0.0
+        probs = {str(code): float(p) for code, p in (all_probs or ())}
+        from pawn_assistant.lang import SHORT_CLIP_S
+
+        speech_s = self._speech_seconds(wav, vad)
+        language, prob = self.tracker.choose(probs, short=speech_s < SHORT_CLIP_S)
+        logger.debug(
+            "language id: %s %.2f (top %s)",
+            language,
+            prob,
+            ", ".join(f"{c}={probs.get(c, 0.0):.2f}" for c in candidates),
+        )
+        return language, prob

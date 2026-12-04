@@ -15,7 +15,7 @@ from pawn_assistant.pipeline.loop import State, WakeLoop
 from pawn_assistant.server.app import create_app
 from pawn_assistant.server.hub import Hub
 from pawn_assistant.server.origin import allowed_origins, origin_allowed
-from pawn_assistant.server.protocol import protocol_schema
+from pawn_assistant.server.protocol import AudioRouteMessage, LanguageMessage, protocol_schema
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_FILE = ROOT / "contracts" / "hud-protocol.schema.json"
@@ -238,6 +238,29 @@ class _FakeLoop:
         self.commands = SimpleNamespace(describe=list, assets=lambda: {"js": [], "css": []})
         self.ctx = SimpleNamespace(ui=SimpleNamespace(snapshot=list))
         self.toggled = []
+        self.language_mode = "auto"
+
+    def language_state(self):
+        return {"type": "language", "mode": self.language_mode, "current": "it", "allowed": ["it", "en"],
+                "detected": None, "prob": 0.0, "kept": False}
+
+    def audio_route_state(self, rescan=False):
+        self.rescans = getattr(self, "rescans", 0) + bool(rescan)
+        return {"type": "audio_route", "current": getattr(self, "route", "auto"), "pending": None,
+                "routes": [{"id": "usb-Jabra-00", "label": "Jabra", "kind": "speakerphone",
+                            "sink": "out", "source": "in"}], "error": None}
+
+    def set_audio_route(self, rid):
+        if rid not in ("auto", "usb-Jabra-00"):
+            return False
+        self.route = rid
+        return True
+
+    def set_language(self, mode):
+        if mode not in ("auto", "it", "en"):
+            return False
+        self.language_mode = mode
+        return True
 
     def start(self):
         pass
@@ -271,6 +294,34 @@ def test_ws_hello_announces_protocol(client):
     hub = client.app.state.pawn["hub"]
     assert client.fake.toggled == [("radio", False)]
     assert hub.clients == []  # disconnected
+
+
+def test_ws_set_language(client):
+    with client.websocket_connect("/ws", headers={"origin": "http://127.0.0.1:8787"}) as ws:
+        hello = ws.receive_json()
+        assert hello["language"]["mode"] == "auto" and hello["language"]["allowed"] == ["it", "en"]
+        LanguageMessage.model_validate(hello["language"])
+        ws.send_json({"type": "set_language", "mode": "en"})
+        # A refused mode answers this client with the unchanged state.
+        ws.send_json({"type": "set_language", "mode": "klingon"})
+        state = ws.receive_json()
+        assert state["type"] == "language" and state["mode"] == "en"
+    assert client.fake.language_mode == "en"
+
+
+def test_ws_set_audio_route(client):
+    with client.websocket_connect("/ws", headers={"origin": "http://127.0.0.1:8787"}) as ws:
+        hello = ws.receive_json()
+        AudioRouteMessage.model_validate(hello["audio_route"])
+        assert hello["audio_route"]["routes"][0]["kind"] == "speakerphone"
+        ws.send_json({"type": "set_audio_route", "id": "usb-Jabra-00"})
+        # Unknown card: this client gets the unchanged state back.
+        ws.send_json({"type": "set_audio_route", "id": "usb-Gone-00"})
+        state = ws.receive_json()
+        assert state["type"] == "audio_route" and state["current"] == "usb-Jabra-00"
+        ws.send_json({"type": "set_audio_route", "id": None})  # rescan, broadcast
+        assert ws.receive_json()["type"] == "audio_route"
+    assert client.fake.route == "usb-Jabra-00" and client.fake.rescans == 1
 
 
 def test_ws_from_foreign_origin_is_refused(client):

@@ -1,6 +1,7 @@
 // Hand-written unions over the generated message types (src/api/protocol.gen.ts).
 import type {
   AecEvent,
+  AudioRouteMessage,
   BargeInEvent,
   BeepEvent,
   CommandInfo,
@@ -8,9 +9,12 @@ import type {
   FaultEvent,
   GainMessage,
   HelloMessage,
+  HushedEvent,
   IntentEvent,
+  LanguageMessage,
   MeterMessage,
   PartialEvent,
+  PromptRejectedEvent,
   ReplyEvent,
   StateEvent,
   StatusMessage,
@@ -39,14 +43,18 @@ export type HudEvent =
   | IntentEvent
   | ReplyEvent
   | BargeInEvent
+  | HushedEvent
+  | PromptRejectedEvent
   | AecEvent
   | FaultEvent
   | { type: "event"; name: "restarting" };
 
 export type GainState = Omit<GainMessage, "type">;
 
-export interface Hello extends Omit<HelloMessage, "gain" | "commands" | "ui" | "assets" | "status"> {
+export interface Hello extends Omit<HelloMessage, "gain" | "language" | "audio_route" | "commands" | "ui" | "assets" | "status"> {
   gain: GainState | null;
+  language?: LanguageMessage | null;
+  audio_route?: AudioRouteMessage | null;
   commands: CommandInfo[];
   ui: UiMessage[];
   assets: { js?: string[]; css?: string[] };
@@ -59,6 +67,8 @@ export type ServerMessage =
   | StatusMessage
   | (HudEvent & { type: "event" })
   | GainMessage
+  | LanguageMessage
+  | AudioRouteMessage
   | UiMessage
   | CommandsMessage
   // Later phases (settings, recorder) add their own; unknown types are ignored.

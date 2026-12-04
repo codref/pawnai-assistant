@@ -55,6 +55,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return None
         if self.path == "/v1/pawn/edge/asr":
+            if b'name="languages"' in self.seen[-1][1]:
+                return self._json(200, ASR["multilingual"]["response"])
             return self._json(200, ASR["response"])
         if self.path == "/v1/pawn/edge/warm":
             return self._json(200, WARM["response"])
@@ -130,6 +132,24 @@ def test_asr_and_warm_golden(client) -> None:
     want = WARM["request"]
     client.warm(want["parts"], models=want["models"], asr_model=want["asr_model"])
     assert json.loads(_Handler.seen[-1][1]) == want
+
+
+def test_asr_multilingual_golden(client) -> None:
+    from pawn_assistant.backends.audio import RemoteASR
+    from pawn_assistant.lang import LanguageSettings, LanguageTracker
+
+    case = ASR["multilingual"]
+    tracker = LanguageTracker(LanguageSettings(allowed=("it", "en", "fr"), default="it", explicit=True))
+    prompts = case["form"]["prompts"]
+    gate = RemoteGate(client, CircuitBreaker(), down_unreachable_s=60, down_error_s=20)
+    asr = RemoteASR(gate, model="small", tracker=tracker, prompts=lambda c: prompts.get(c, ""))
+    result = asr.transcribe(np.zeros(16000, dtype=np.float32))
+    body = _Handler.seen[-1][1]
+    assert b'name="languages"\r\n\r\nit,en,fr' in body
+    assert b'name="language"\r\n' not in body and b'name="prompt"\r\n' not in body
+    assert json.dumps(prompts, ensure_ascii=False).encode() in body
+    assert (result.text, result.language) == (case["response"]["text"], "en")
+    assert result.language_prob == case["response"]["language_prob"]
 
 
 def test_remote_asr_backend_reads_text(client) -> None:

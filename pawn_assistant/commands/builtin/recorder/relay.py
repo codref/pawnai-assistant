@@ -198,6 +198,10 @@ class RecorderRelay:
             if self.reachable:
                 self.reachable = False
                 self._emit_status()
+                try:
+                    self.on_change(self.status, [])  # e.g. listen mode: no take any more
+                except Exception:
+                    logger.exception("recorder on_change failed")
             self._stop.wait(delay)
             delay = min(10.0, delay * 2)
 

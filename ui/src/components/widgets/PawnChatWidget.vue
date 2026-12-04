@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Pawn plugin: "pawn-chat" conversation transcript.
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { renderMarkdown } from "@/lib/markdown";
 import type { WidgetProps } from "./types";
 
@@ -10,10 +10,51 @@ interface Turn {
   text: string;
   // Markdown the agent put on the screen (details, or the full text of a long answer).
   display?: string;
+  // Answered by someone else mid-conversation: "local" (offline model) or a command intent.
+  source?: string;
 }
-const d = computed(() => props.entry.data as { access?: string; status?: string; turns?: Turn[] });
+interface ChatData {
+  access?: string;
+  status?: string;
+  turns?: Turn[];
+  unlocked_until_s?: number;
+  phase?: string; // hot (mic open) | warm (wake word continues) | ended
+  paused_until_s?: number;
+  session?: string;
+}
+const d = computed(() => props.entry.data as ChatData);
 const full = computed(() => d.value.access === "full");
+const warm = computed(() => d.value.phase === "warm");
 const log = ref<HTMLElement | null>(null);
+
+// Countdowns: the server sends seconds left at push time; tick them locally.
+const now = ref(Date.now());
+const unlockEnd = ref(0);
+const pauseEnd = ref(0);
+watch(
+  () => props.entry.rev,
+  () => {
+    const t = Date.now();
+    now.value = t;
+    unlockEnd.value = full.value ? t + (d.value.unlocked_until_s || 0) * 1000 : 0;
+    pauseEnd.value = warm.value ? t + (d.value.paused_until_s || 0) * 1000 : 0;
+  },
+  { immediate: true },
+);
+const timer = window.setInterval(() => (now.value = Date.now()), 1000);
+onBeforeUnmount(() => window.clearInterval(timer));
+
+function mmss(end: number): string {
+  const s = Math.max(0, Math.round((end - now.value) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+const unlockLeft = computed(() => (full.value && unlockEnd.value ? mmss(unlockEnd.value) : ""));
+const pauseLeft = computed(() => (warm.value && pauseEnd.value ? mmss(pauseEnd.value) : ""));
+
+function sourceLabel(src?: string): string {
+  if (!src) return "";
+  return src === "local" ? "offline" : "command";
+}
 
 watch(full, (f) => props.api.setStatus(f ? "UNLOCKED" : "LOCKED"), { immediate: true });
 watch(
@@ -33,21 +74,28 @@ watch(
 </script>
 
 <template>
-  <div class="pc" :class="{ unlocked: full }">
+  <div class="pc" :class="{ unlocked: full, paused: warm }">
     <div class="pc-head">
-      <span class="pc-badge">{{ full ? "FULL ACCESS" : "CHAT ONLY" }}</span>
-      <span class="pc-status">{{ d.status || "" }}</span>
+      <span class="pc-badge">
+        {{ full ? "FULL ACCESS" : "CHAT ONLY" }}<template v-if="unlockLeft"> · {{ unlockLeft }}</template>
+      </span>
+      <span class="pc-status">
+        {{ d.status || "" }}<template v-if="pauseLeft"> · {{ pauseLeft }}</template>
+      </span>
     </div>
     <div ref="log" class="pc-log" aria-live="polite">
       <div v-for="(t, i) in d.turns || []" :key="i" class="pc-turn" :class="t.who === 'you' ? 'pc-you' : 'pc-pawn'">
         <b>{{ t.who === "you" ? "YOU" : "PAWN" }}</b>
         <div class="pc-body">
-          <span>{{ t.text }}</span>
+          <span :class="{ 'pc-aside': t.source }"
+            >{{ t.text }}<small v-if="t.source" class="pc-src" :title="t.source">{{ sourceLabel(t.source) }}</small></span
+          >
           <!-- renderMarkdown escapes all HTML before adding its own tags. -->
           <div v-if="t.display" class="pc-screen" v-html="renderMarkdown(t.display)"></div>
         </div>
       </div>
     </div>
+    <div v-if="d.session" class="pc-foot" title="pawn-server conversation">session …{{ d.session }}</div>
   </div>
 </template>
 
@@ -84,6 +132,28 @@ watch(
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 60%;
+}
+.paused .pc-status {
+  color: var(--muted);
+}
+.pc-pawn .pc-aside {
+  color: var(--muted);
+}
+.pc-src {
+  margin-left: 0.4rem;
+  font-size: 0.56rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  border: 1px solid var(--cyan-dim);
+  padding: 0 0.25rem;
+  color: var(--muted);
+}
+.pc-foot {
+  font-size: 0.58rem;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+  text-align: right;
+  opacity: 0.7;
 }
 .pc-log {
   display: grid;

@@ -127,11 +127,14 @@ def create_app(
             "sample_rate": settings.sample_rate,
             "status": wl.snapshot_status(),
             "gain": await asyncio.to_thread(wl.gain.state),
+            "language": wl.language_state(),
+            "audio_route": await asyncio.to_thread(wl.audio_route_state),
             "commands": wl.commands.describe(),
             "assets": wl.commands.assets(),
             "ui": wl.ctx.ui.snapshot(),
             "now_ms": round(time.time() * 1000),
             "recorder": recorder_status(wl),
+            "prompts": settings.prompt_presets(),
         }
         await ws.send_text(json.dumps(hello))
         client = await hub.add(ws)
@@ -153,6 +156,17 @@ def create_app(
                         continue
                     state = await asyncio.to_thread(wl.gain.set, value)
                     await hub.publish({"type": "gain", **state})
+                elif msg.get("type") == "set_language":
+                    # The tracker publishes the new state itself (on_event → hub).
+                    if not await asyncio.to_thread(wl.set_language, str(msg.get("mode") or "")):
+                        await ws.send_text(json.dumps(wl.language_state()))
+                elif msg.get("type") == "set_audio_route":
+                    # The loop publishes the new state itself (on_event → hub).
+                    rid = msg.get("id")
+                    if rid is None:
+                        await hub.publish(await asyncio.to_thread(wl.audio_route_state, True))
+                    elif not await asyncio.to_thread(wl.set_audio_route, str(rid)):
+                        await ws.send_text(json.dumps(await asyncio.to_thread(wl.audio_route_state)))
                 elif msg.get("type") == "set_command":
                     name = str(msg.get("name") or "")
                     enabled = bool(msg.get("enabled"))
@@ -164,6 +178,25 @@ def create_app(
                     data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
                     if wid and action:
                         await asyncio.to_thread(wl.ui_action, wid, action, data)
+                elif msg.get("type") == "set_listen":
+                    # Listen mode: the next status message carries the result.
+                    paused = msg.get("paused")
+                    wl.set_wake_paused(None if paused is None else bool(paused))
+                elif msg.get("type") == "stop_speaking":
+                    wl.stop_speaking()
+                elif msg.get("type") == "prompt":
+                    text = str(msg.get("text") or "").strip()
+                    reason = None
+                    if not text:
+                        reason = "empty"
+                    elif getattr(wl, "router", None) is None:
+                        reason = "unavailable"
+                    elif not wl.submit_text(text):
+                        reason = "busy"
+                    if reason is not None:
+                        await ws.send_text(json.dumps(
+                            {"type": "event", "name": "prompt_rejected", "text": text, "reason": reason}
+                        ))
         except WebSocketDisconnect:
             pass
         finally:

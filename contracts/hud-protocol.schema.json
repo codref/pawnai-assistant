@@ -15,17 +15,26 @@
     "IntentEvent",
     "ReplyEvent",
     "BargeInEvent",
+    "HushedEvent",
+    "PromptRejectedEvent",
     "AecEvent",
     "FaultEvent",
     "GainMessage",
+    "LanguageMessage",
+    "AudioRouteMessage",
     "UiMessage",
     "CommandsMessage"
   ],
   "x-client-messages": [
     "SubscribeMessage",
     "SetGainMessage",
+    "SetLanguageMessage",
+    "SetAudioRouteMessage",
     "SetCommandMessage",
-    "UiActionMessage"
+    "UiActionMessage",
+    "SetListenMessage",
+    "StopSpeakingMessage",
+    "PromptMessage"
   ],
   "$defs": {
     "AecEvent": {
@@ -58,6 +67,105 @@
         "message"
       ],
       "title": "AecEvent",
+      "type": "object"
+    },
+    "AudioRoute": {
+      "description": "A mic + speaker pair on one card, guessed from PipeWire properties.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "sink": {
+          "title": "Sink",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "sink_label": {
+          "default": "",
+          "title": "Sink Label",
+          "type": "string"
+        },
+        "source_label": {
+          "default": "",
+          "title": "Source Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "kind",
+        "sink",
+        "source"
+      ],
+      "title": "AudioRoute",
+      "type": "object"
+    },
+    "AudioRouteMessage": {
+      "description": "Server → client on hello and after ``set_audio_route``: PAWN's mic + speaker.",
+      "properties": {
+        "type": {
+          "const": "audio_route",
+          "default": "audio_route",
+          "title": "Type",
+          "type": "string"
+        },
+        "current": {
+          "title": "Current",
+          "type": "string"
+        },
+        "pending": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pending"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/AudioRoute"
+          },
+          "title": "Routes",
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        }
+      },
+      "required": [
+        "type",
+        "current",
+        "pending",
+        "routes",
+        "error"
+      ],
+      "title": "AudioRouteMessage",
       "type": "object"
     },
     "BargeInEvent": {
@@ -322,6 +430,32 @@
           "default": null,
           "title": "Gain"
         },
+        "language": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Language"
+        },
+        "audio_route": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Route"
+        },
         "commands": {
           "items": {
             "additionalProperties": true,
@@ -354,6 +488,13 @@
           ],
           "default": null,
           "title": "Now Ms"
+        },
+        "prompts": {
+          "items": {
+            "$ref": "#/$defs/PromptPreset"
+          },
+          "title": "Prompts",
+          "type": "array"
         }
       },
       "required": [
@@ -365,12 +506,38 @@
         "sample_rate",
         "status",
         "gain",
+        "language",
+        "audio_route",
         "commands",
         "assets",
         "ui",
-        "now_ms"
+        "now_ms",
+        "prompts"
       ],
       "title": "HelloMessage",
+      "type": "object"
+    },
+    "HushedEvent": {
+      "description": "The HUD stopped PAWN mid-reply (``stop_speaking``): the turn ends in IDLE.",
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "hushed",
+          "default": "hushed",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name"
+      ],
+      "title": "HushedEvent",
       "type": "object"
     },
     "IntentEvent": {
@@ -420,6 +587,65 @@
         "parse_ms"
       ],
       "title": "IntentEvent",
+      "type": "object"
+    },
+    "LanguageMessage": {
+      "description": "Server → client on hello, after ``set_language`` and after each turn.",
+      "properties": {
+        "type": {
+          "const": "language",
+          "default": "language",
+          "title": "Type",
+          "type": "string"
+        },
+        "mode": {
+          "title": "Mode",
+          "type": "string"
+        },
+        "current": {
+          "title": "Current",
+          "type": "string"
+        },
+        "allowed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed",
+          "type": "array"
+        },
+        "detected": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detected"
+        },
+        "prob": {
+          "default": 0.0,
+          "title": "Prob",
+          "type": "number"
+        },
+        "kept": {
+          "default": false,
+          "title": "Kept",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "mode",
+        "current",
+        "allowed",
+        "detected",
+        "prob",
+        "kept"
+      ],
+      "title": "LanguageMessage",
       "type": "object"
     },
     "MeterMessage": {
@@ -625,6 +851,95 @@
       "title": "PartialEvent",
       "type": "object"
     },
+    "PromptMessage": {
+      "description": "Client → server: run ``text`` like a spoken command (text-only replies while recording).",
+      "properties": {
+        "type": {
+          "const": "prompt",
+          "default": "prompt",
+          "title": "Type",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "PromptMessage",
+      "type": "object"
+    },
+    "PromptPreset": {
+      "description": "A prompt dock button (``hud.prompts``): ``text`` is sent as if typed.",
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "when": {
+          "default": "always",
+          "enum": [
+            "always",
+            "recording",
+            "idle"
+          ],
+          "title": "When",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "text",
+        "when"
+      ],
+      "title": "PromptPreset",
+      "type": "object"
+    },
+    "PromptRejectedEvent": {
+      "description": "Sent to the one client whose ``prompt`` could not run now.",
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "const": "prompt_rejected",
+          "default": "prompt_rejected",
+          "title": "Name",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "busy",
+            "empty",
+            "unavailable"
+          ],
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "text",
+        "reason"
+      ],
+      "title": "PromptRejectedEvent",
+      "type": "object"
+    },
     "ReplyEvent": {
       "additionalProperties": true,
       "description": "``seq`` 0 opens a reply line; ``seq`` > 0 replaces it (phrased replies stream).",
@@ -663,6 +978,11 @@
           "default": 0.0,
           "title": "Tts Ms",
           "type": "number"
+        },
+        "silent": {
+          "default": false,
+          "title": "Silent",
+          "type": "boolean"
         }
       },
       "required": [
@@ -671,9 +991,39 @@
         "kind",
         "text",
         "seq",
-        "tts_ms"
+        "tts_ms",
+        "silent"
       ],
       "title": "ReplyEvent",
+      "type": "object"
+    },
+    "SetAudioRouteMessage": {
+      "description": "Client → server: switch PAWN only (desktop defaults stay); ``id: null`` = rescan.",
+      "properties": {
+        "type": {
+          "const": "set_audio_route",
+          "default": "set_audio_route",
+          "title": "Type",
+          "type": "string"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "title": "SetAudioRouteMessage",
       "type": "object"
     },
     "SetCommandMessage": {
@@ -721,6 +1071,56 @@
         "value"
       ],
       "title": "SetGainMessage",
+      "type": "object"
+    },
+    "SetLanguageMessage": {
+      "description": "Client → server: ``auto`` or lock to one of ``allowed`` (persisted).",
+      "properties": {
+        "type": {
+          "const": "set_language",
+          "default": "set_language",
+          "title": "Type",
+          "type": "string"
+        },
+        "mode": {
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "mode"
+      ],
+      "title": "SetLanguageMessage",
+      "type": "object"
+    },
+    "SetListenMessage": {
+      "description": "Client → server: force the wake word paused / live, or ``null`` to follow recordings.",
+      "properties": {
+        "type": {
+          "const": "set_listen",
+          "default": "set_listen",
+          "title": "Type",
+          "type": "string"
+        },
+        "paused": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paused"
+        }
+      },
+      "required": [
+        "type",
+        "paused"
+      ],
+      "title": "SetListenMessage",
       "type": "object"
     },
     "StateEvent": {
@@ -820,6 +1220,39 @@
           "title": "Wake Paused",
           "type": "boolean"
         },
+        "wake_pause_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "user",
+                "recording"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wake Pause Reason"
+        },
+        "wake_override": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wake Override"
+        },
+        "recording_active": {
+          "default": false,
+          "title": "Recording Active",
+          "type": "boolean"
+        },
         "llm_backend": {
           "anyOf": [
             {
@@ -881,12 +1314,31 @@
         "sample_rate",
         "stream_rate",
         "wake_paused",
+        "wake_pause_reason",
+        "wake_override",
+        "recording_active",
         "llm_backend",
         "tts_backend",
         "asr_backend",
         "remote_down"
       ],
       "title": "StatusMessage",
+      "type": "object"
+    },
+    "StopSpeakingMessage": {
+      "description": "Client → server: cut PAWN off now; the turn ends in IDLE (no re-listen).",
+      "properties": {
+        "type": {
+          "const": "stop_speaking",
+          "default": "stop_speaking",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "StopSpeakingMessage",
       "type": "object"
     },
     "SubscribeMessage": {
@@ -974,6 +1426,55 @@
           ],
           "default": null,
           "title": "Reason"
+        },
+        "language": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Language"
+        },
+        "detected": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detected"
+        },
+        "language_prob": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Language Prob"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "const": "typed",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
         }
       },
       "required": [
@@ -984,7 +1485,11 @@
         "infer_ms",
         "rtf",
         "engine",
-        "reason"
+        "reason",
+        "language",
+        "detected",
+        "language_prob",
+        "source"
       ],
       "title": "TranscriptEvent",
       "type": "object"

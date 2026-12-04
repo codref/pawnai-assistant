@@ -15,6 +15,34 @@ export interface AecEvent {
   message: string;
 }
 /**
+ * A mic + speaker pair on one card, guessed from PipeWire properties.
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "AudioRoute".
+ */
+export interface AudioRoute {
+  id: string;
+  label: string;
+  kind: string;
+  sink: string;
+  source: string;
+  sink_label?: string;
+  source_label?: string;
+}
+/**
+ * Server → client on hello and after ``set_audio_route``: PAWN's mic + speaker.
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "AudioRouteMessage".
+ */
+export interface AudioRouteMessage {
+  type: "audio_route";
+  current: string;
+  pending: string | null;
+  routes: AudioRoute[];
+  error: string | null;
+}
+/**
  * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
  * via the `definition` "BargeInEvent".
  */
@@ -99,6 +127,12 @@ export interface HelloMessage {
   gain: {
     [k: string]: unknown;
   } | null;
+  language: {
+    [k: string]: unknown;
+  } | null;
+  audio_route: {
+    [k: string]: unknown;
+  } | null;
   commands: {
     [k: string]: unknown;
   }[];
@@ -109,6 +143,28 @@ export interface HelloMessage {
     [k: string]: unknown;
   }[];
   now_ms: number | null;
+  prompts: PromptPreset[];
+}
+/**
+ * A prompt dock button (``hud.prompts``): ``text`` is sent as if typed.
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "PromptPreset".
+ */
+export interface PromptPreset {
+  label: string;
+  text: string;
+  when: "always" | "recording" | "idle";
+}
+/**
+ * The HUD stopped PAWN mid-reply (``stop_speaking``): the turn ends in IDLE.
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "HushedEvent".
+ */
+export interface HushedEvent {
+  type: "event";
+  name: "hushed";
 }
 /**
  * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
@@ -123,6 +179,21 @@ export interface IntentEvent {
   };
   source: "fastpath" | "llm" | "none" | "floor";
   parse_ms: number;
+}
+/**
+ * Server → client on hello, after ``set_language`` and after each turn.
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "LanguageMessage".
+ */
+export interface LanguageMessage {
+  type: "language";
+  mode: string;
+  current: string;
+  allowed: string[];
+  detected: string | null;
+  prob: number;
+  kept: boolean;
 }
 /**
  * Server → client, fast fields (protocol 2).
@@ -182,6 +253,28 @@ export interface PartialEvent {
   text: string;
 }
 /**
+ * Client → server: run ``text`` like a spoken command (text-only replies while recording).
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "PromptMessage".
+ */
+export interface PromptMessage {
+  type: "prompt";
+  text: string;
+}
+/**
+ * Sent to the one client whose ``prompt`` could not run now.
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "PromptRejectedEvent".
+ */
+export interface PromptRejectedEvent {
+  type: "event";
+  name: "prompt_rejected";
+  text: string;
+  reason: "busy" | "empty" | "unavailable";
+}
+/**
  * ``seq`` 0 opens a reply line; ``seq`` > 0 replaces it (phrased replies stream).
  *
  * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
@@ -194,7 +287,18 @@ export interface ReplyEvent {
   text: string;
   seq: number;
   tts_ms: number;
+  silent: boolean;
   [k: string]: unknown;
+}
+/**
+ * Client → server: switch PAWN only (desktop defaults stay); ``id: null`` = rescan.
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "SetAudioRouteMessage".
+ */
+export interface SetAudioRouteMessage {
+  type: "set_audio_route";
+  id: string | null;
 }
 /**
  * Client → server: enable/disable a command plugin (persisted).
@@ -216,6 +320,26 @@ export interface SetCommandMessage {
 export interface SetGainMessage {
   type: "set_gain";
   value: number;
+}
+/**
+ * Client → server: ``auto`` or lock to one of ``allowed`` (persisted).
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "SetLanguageMessage".
+ */
+export interface SetLanguageMessage {
+  type: "set_language";
+  mode: string;
+}
+/**
+ * Client → server: force the wake word paused / live, or ``null`` to follow recordings.
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "SetListenMessage".
+ */
+export interface SetListenMessage {
+  type: "set_listen";
+  paused: boolean | null;
 }
 /**
  * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
@@ -245,10 +369,22 @@ export interface StatusMessage {
   sample_rate: number;
   stream_rate: number | null;
   wake_paused: boolean;
+  wake_pause_reason: ("user" | "recording") | null;
+  wake_override: boolean | null;
+  recording_active: boolean;
   llm_backend: string | null;
   tts_backend: string | null;
   asr_backend: string | null;
   remote_down: string | null;
+}
+/**
+ * Client → server: cut PAWN off now; the turn ends in IDLE (no re-listen).
+ *
+ * This interface was referenced by `PawnHudProtocol`'s JSON-Schema
+ * via the `definition` "StopSpeakingMessage".
+ */
+export interface StopSpeakingMessage {
+  type: "stop_speaking";
 }
 /**
  * Client → server: pick the protocol and the meter rate.
@@ -277,6 +413,10 @@ export interface TranscriptEvent {
   rtf: number;
   engine: string | null;
   reason: string | null;
+  language: string | null;
+  detected: string | null;
+  language_prob: number | null;
+  source: "typed" | null;
 }
 /**
  * Client → server: a widget control was used (routed to the owning command).

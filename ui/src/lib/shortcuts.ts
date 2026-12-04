@@ -1,4 +1,6 @@
-// HUD keys: M modules, D telemetry, Esc closes the top window. Ignored while typing.
+// HUD keys: M modules, D telemetry, Esc stops PAWN talking (else closes the top
+// window). Letters are ignored while typing.
+import { useListen } from "@/stores/listen";
 import { useHudUi } from "@/stores/ui";
 import { useWindows } from "@/stores/windows";
 
@@ -12,10 +14,11 @@ export function addShortcut(key: string, fn: () => void): void {
 export function installShortcuts(): void {
   const ui = useHudUi();
   const wm = useWindows();
+  const listen = useListen();
   document.addEventListener("keydown", (ev) => {
     if (location.pathname !== "/") return; // the settings page has its own keys
     if (ev.key === "Escape") {
-      if (wm.closeTopmost()) ev.preventDefault();
+      if (listen.stopSpeaking() || wm.closeTopmost()) ev.preventDefault();
       return;
     }
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;

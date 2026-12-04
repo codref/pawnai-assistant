@@ -99,8 +99,12 @@ class Settings:
     intent_idle_unload_s: float = 300.0
     # difflib ratio needed for a fast-path (no LLM) match.
     intent_fastpath_ratio: float = 0.85
-    # Reply language for handlers (it/en).
+    # Reply language for handlers (it/en). Ignored when ``languages.allowed`` is
+    # set: each turn then replies in the language it was spoken in.
     reply_language: str = "it"
+    # Raw ``languages:`` section (see pawn_assistant/lang.py): allowed set,
+    # detection thresholds, runtime lock and per-language prompt / voices.
+    languages: dict = field(default_factory=dict)
 
     # Point 2 — spoken replies (Piper).
     tts_enabled: bool = True
@@ -147,6 +151,14 @@ class Settings:
     # barge-in stays off unless this is false.
     barge_in_require_aec: bool = True
 
+    # Listen mode: which recordings auto-mute the wake word (and spoken output)
+    # while they run — "manual" (REC takes), "manual+ambient" (takes and ambient
+    # captures), or "off". The HUD can override in both directions.
+    mute_while_recording: str = "manual"
+    # HUD prompt presets: {label: text} (or a YAML list of {label, text, when}
+    # with when = always | recording | idle).
+    ui_prompts: Any = field(default_factory=dict)
+
     # Command plugins: raw ``commands:`` YAML section — ``disabled: [...]``,
     # ``state_file``, plus one sub-mapping per plugin (e.g. ``radio: {...}``).
     commands: dict = field(default_factory=dict)
@@ -172,11 +184,47 @@ class Settings:
             return default_state_dir() / "commands.json"
         return Path(str(raw)).expanduser()
 
+    def language_settings(self):
+        from pawn_assistant.lang import LanguageSettings
+
+        return LanguageSettings.from_settings(self)
+
     @property
     def barge_threshold(self) -> float:
         if self.barge_in_threshold is not None:
             return float(self.barge_in_threshold)
         return min(0.95, float(self.wake_threshold) + 0.1)
+
+    @property
+    def recording_mute_mode(self) -> str:
+        """``mute_while_recording`` normalized: ``manual`` | ``manual+ambient`` | ``off``."""
+        raw = str(self.mute_while_recording or "").strip().lower().replace(" ", "")
+        if raw in ("off", "false", "no", "none", "0"):
+            return "off"
+        if raw in ("manual+ambient", "all", "ambient", "both"):
+            return "manual+ambient"
+        return "manual"
+
+    def prompt_presets(self) -> list[dict[str, str]]:
+        """``hud.prompts`` cleaned up for the HUD (bad entries are dropped)."""
+        out: list[dict[str, str]] = []
+        raw = self.ui_prompts or []
+        if isinstance(raw, Mapping):
+            raw = [{"label": k, "text": v} for k, v in raw.items()]
+        if not isinstance(raw, (list, tuple)):
+            return out
+        for item in raw:
+            if not isinstance(item, Mapping):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            label = str(item.get("label") or text).strip()
+            when = str(item.get("when") or "always").strip().lower()
+            if when not in ("always", "recording", "idle"):
+                when = "always"
+            out.append({"label": label, "text": text, "when": when})
+        return out
 
     @property
     def frame_ms(self) -> float:
@@ -282,6 +330,8 @@ YAML_KEYS: dict[tuple[str, str], str] = {
     ("barge_in", "frames"): "barge_in_frames",
     ("barge_in", "arm_ms"): "barge_in_arm_ms",
     ("barge_in", "require_aec"): "barge_in_require_aec",
+    ("listen", "mute_while_recording"): "mute_while_recording",
+    ("hud", "prompts"): "ui_prompts",
 }
 
 
@@ -300,6 +350,8 @@ def _flatten_yaml(data: Mapping[str, Any]) -> dict[str, Any]:
         out["aec"] = dict(data["aec"])
     if isinstance(data.get("backends"), Mapping):
         out["backends"] = dict(data["backends"])
+    if isinstance(data.get("languages"), Mapping):
+        out["languages"] = dict(data["languages"])
 
     # Flat keys also accepted for convenience.
     valid = {f.name for f in fields(Settings)} - {"extra", "config_path"}

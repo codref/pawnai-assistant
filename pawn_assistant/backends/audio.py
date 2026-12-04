@@ -82,20 +82,33 @@ class _FallbackBase:
 class RemoteTTS:
     id = "remote"
 
-    def __init__(self, gate: RemoteGate, *, voice: str = "", speed: float = 1.0, language: str = "") -> None:
+    def __init__(
+        self,
+        gate: RemoteGate,
+        *,
+        voice: str = "",
+        speed: float = 1.0,
+        language: str = "",
+        voice_for: Any = None,
+    ) -> None:
         self.gate = gate
         self.voice = voice
         self.speed = speed
         self.language = language
+        # lang → Kokoro voice id ("" = the server's default for that language).
+        self.voice_for = voice_for
 
     def unavailable(self) -> str | None:
         return self.gate.unavailable()
 
-    def synthesize(self, text: str):
+    def synthesize(self, text: str, lang: str | None = None):
         from pawn_assistant.audio.tts import Speech
 
+        voice = self.voice
+        if lang and self.voice_for is not None:
+            voice = self.voice_for(lang) or ("" if lang != self.language else self.voice)
         t0 = time.perf_counter()
-        pcm = self.gate.client.speech(text, voice=self.voice, speed=self.speed, language=self.language)
+        pcm = self.gate.client.speech(text, voice=voice, speed=self.speed, language=lang or self.language)
         if len(pcm) % 2:
             pcm = pcm[:-1]
         return Speech(pcm, SPEECH_SAMPLE_RATE, (time.perf_counter() - t0) * 1000.0)
@@ -109,13 +122,18 @@ class FallbackTTS(_FallbackBase):
     def __init__(self, backends: list[Any]) -> None:
         super().__init__(backends, name="tts")
 
-    def synthesize(self, text: str):
-        return self._run(lambda b: b.synthesize(text) if b.gate is not None else b.engine.synthesize(text))
+    def synthesize(self, text: str, lang: str | None = None):
+        def _op(b):
+            if b.gate is not None:
+                return b.synthesize(text, lang)
+            return b.engine.synthesize(text, lang) if lang else b.engine.synthesize(text)
 
-    def speak(self, text: str):
+        return self._run(_op)
+
+    def speak(self, text: str, lang: str | None = None):
         from pawn_assistant.audio.beep import play_pcm
 
-        speech = self.synthesize(text)
+        speech = self.synthesize(text, lang)
         if speech.pcm:
             play_pcm(speech.pcm, speech.sample_rate, block=True)
         return speech
@@ -138,28 +156,77 @@ def wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
 class RemoteASR:
     id = "remote"
 
-    def __init__(self, gate: RemoteGate, *, model: str = "", language: str | None = None, initial_prompt: str = "") -> None:
+    def __init__(
+        self,
+        gate: RemoteGate,
+        *,
+        model: str = "",
+        language: str | None = None,
+        initial_prompt: str = "",
+        tracker: Any = None,
+        prompts: Any = None,
+    ) -> None:
         self.gate = gate
         self.model = model
         self.language = language or ""
         self.initial_prompt = initial_prompt.strip()
+        # Multilingual (see ``WhisperASR``): forced language or the allowed set.
+        self.tracker = tracker
+        self.prompts = prompts
         self.last_model: str | None = None
 
     def unavailable(self) -> str | None:
         return self.gate.unavailable()
 
+    def _request(self) -> tuple[str, tuple[str, ...], str, dict[str, str]]:
+        """(language, candidates, prompt, per-language prompts) for this decode."""
+        if self.tracker is None:
+            return self.language, (), self.initial_prompt, {}
+        forced, candidates = self.tracker.asr_plan()
+        prompt_of = self.prompts or (lambda _lang: self.initial_prompt)
+        if forced:
+            return forced, (), (prompt_of(forced) or "").strip(), {}
+        if not candidates:
+            return "", (), self.initial_prompt, {}
+        # One prompt would bias every language toward its words: send them per
+        # language for the server to use after it picks one.
+        prompts = {c: (prompt_of(c) or "").strip() for c in candidates}
+        return "", candidates, "", {c: p for c, p in prompts.items() if p}
+
     def transcribe(self, audio: np.ndarray, sample_rate: int = 16_000) -> TranscriptResult:
         duration_ms = 1000.0 * len(np.asarray(audio).reshape(-1)) / float(sample_rate)
+        language, candidates, prompt, prompts = self._request()
         t0 = time.perf_counter()
         out = self.gate.client.asr(
             wav_bytes(audio, sample_rate),
-            language=self.language,
-            prompt=self.initial_prompt,
+            language=language,
+            prompt=prompt,
             model=self.model,
+            languages=",".join(candidates),
+            prompts=prompts,
         )
         self.last_model = out.get("model")
-        text = clean_transcript(str(out.get("text") or ""), self.initial_prompt)
-        return TranscriptResult(text=text, duration_ms=duration_ms, infer_ms=(time.perf_counter() - t0) * 1000.0)
+        heard = str(out.get("language") or "").strip().lower() or None
+        try:
+            prob = float(out.get("language_prob") or 0.0)
+        except (TypeError, ValueError):
+            prob = 0.0
+        if language:
+            heard, prob = language, 1.0
+        text = str(out.get("text") or "")
+        if heard is None and candidates:
+            # Server without language ID: tell the allowed languages apart by their words.
+            from pawn_assistant.lang import guess_from_text
+
+            heard, prob = guess_from_text(text, candidates)
+        text = clean_transcript(text, prompt or prompts.get(heard or "", ""), heard)
+        return TranscriptResult(
+            text=text,
+            duration_ms=duration_ms,
+            infer_ms=(time.perf_counter() - t0) * 1000.0,
+            language=heard,
+            language_prob=prob,
+        )
 
 
 class FallbackASR(_FallbackBase):

@@ -45,6 +45,12 @@ class StatusMessage(_Msg):
     sample_rate: int = 16_000
     stream_rate: Optional[int] = None
     wake_paused: bool = False
+    # Listen mode: why the wake word is paused ("user" | "recording" | None),
+    # the HUD override (None = follow recordings) and whether a muting
+    # recording runs (listen.mute_while_recording).
+    wake_pause_reason: Optional[Literal["user", "recording"]] = None
+    wake_override: Optional[bool] = None
+    recording_active: bool = False
     # Remote-first models: which backend leads now ("remote" | "local" | None when
     # the model is off), and why pawn-server is being skipped (breaker reason).
     llm_backend: Optional[str] = None
@@ -100,6 +106,10 @@ class TranscriptEvent(_Msg):
     rtf: float
     engine: Optional[str] = None  # whisper | zipformer
     reason: Optional[str] = None  # empty utterance: no_speech | too_short
+    language: Optional[str] = None  # the turn's language (reply + voice)
+    detected: Optional[str] = None  # what the ASR heard (None = unknown)
+    language_prob: Optional[float] = None  # confidence of ``detected``
+    source: Optional[Literal["typed"]] = None  # typed in the HUD prompt dock (no audio)
 
 
 class PartialEvent(_Msg):
@@ -130,12 +140,29 @@ class ReplyEvent(_Msg):
     text: str
     seq: int = 0
     tts_ms: float = 0.0
+    silent: bool = False  # shown, not spoken (a recording mutes PAWN)
 
 
 class BargeInEvent(_Msg):
     type: Literal["event"] = "event"
     name: Literal["barge_in"] = "barge_in"
     score: float
+
+
+class HushedEvent(_Msg):
+    """The HUD stopped PAWN mid-reply (``stop_speaking``): the turn ends in IDLE."""
+
+    type: Literal["event"] = "event"
+    name: Literal["hushed"] = "hushed"
+
+
+class PromptRejectedEvent(_Msg):
+    """Sent to the one client whose ``prompt`` could not run now."""
+
+    type: Literal["event"] = "event"
+    name: Literal["prompt_rejected"] = "prompt_rejected"
+    text: str
+    reason: Literal["busy", "empty", "unavailable"]
 
 
 class AecEvent(_Msg):
@@ -159,6 +186,8 @@ EventMessage = Union[
     IntentEvent,
     ReplyEvent,
     BargeInEvent,
+    HushedEvent,
+    PromptRejectedEvent,
     AecEvent,
     FaultEvent,
 ]
@@ -185,6 +214,54 @@ class SetGainMessage(_Msg):
     value: float
 
 
+class LanguageMessage(_Msg):
+    """Server → client on hello, after ``set_language`` and after each turn."""
+
+    type: Literal["language"] = "language"
+    mode: str  # "auto" | a locked language code
+    current: str  # language of the last / next turn
+    allowed: list[str] = Field(default_factory=list)
+    detected: Optional[str] = None  # last ASR language (before stickiness)
+    prob: float = 0.0
+    kept: bool = False  # detected a different language but kept ``current`` (low confidence)
+
+
+class SetLanguageMessage(_Msg):
+    """Client → server: ``auto`` or lock to one of ``allowed`` (persisted)."""
+
+    type: Literal["set_language"] = "set_language"
+    mode: str
+
+
+class AudioRoute(BaseModel):
+    """A mic + speaker pair on one card, guessed from PipeWire properties."""
+
+    id: str  # stable card key
+    label: str
+    kind: str  # speakerphone | headset | headphones | builtin | other
+    sink: str
+    source: str
+    sink_label: str = ""
+    source_label: str = ""
+
+
+class AudioRouteMessage(_Msg):
+    """Server → client on hello and after ``set_audio_route``: PAWN's mic + speaker."""
+
+    type: Literal["audio_route"] = "audio_route"
+    current: str  # "auto" | an AudioRoute.id
+    pending: Optional[str] = None  # requested, applied when PAWN is idle
+    routes: list[AudioRoute] = Field(default_factory=list)
+    error: Optional[str] = None
+
+
+class SetAudioRouteMessage(_Msg):
+    """Client → server: switch PAWN only (desktop defaults stay); ``id: null`` = rescan."""
+
+    type: Literal["set_audio_route"] = "set_audio_route"
+    id: Optional[str] = None
+
+
 class HelloMessage(_Msg):
     type: Literal["hello"] = "hello"
     protocol: int = 2  # highest protocol the server speaks
@@ -194,10 +271,13 @@ class HelloMessage(_Msg):
     sample_rate: int
     status: dict = Field(default_factory=dict)
     gain: Optional[dict] = None
+    language: Optional[dict] = None  # LanguageMessage
+    audio_route: Optional[dict] = None  # AudioRouteMessage
     commands: list[dict] = Field(default_factory=list)
     assets: dict = Field(default_factory=dict)  # {"js": [...], "css": [...]} plugin widget files
     ui: list[dict] = Field(default_factory=list)  # open windows (UiMessage op=open)
     now_ms: Optional[int] = None  # server clock, for countdown skew
+    prompts: list["PromptPreset"] = Field(default_factory=list)  # dock buttons (hud.prompts)
 
 
 # --------------------------------------------------------------------- command plugins / windows
@@ -254,6 +334,37 @@ class UiActionMessage(_Msg):
     data: dict = Field(default_factory=dict)
 
 
+# --------------------------------------------------------------------- listen mode / prompt dock
+
+
+class PromptPreset(_Msg):
+    """A prompt dock button (``hud.prompts``): ``text`` is sent as if typed."""
+
+    label: str
+    text: str
+    when: Literal["always", "recording", "idle"] = "always"
+
+
+class SetListenMessage(_Msg):
+    """Client → server: force the wake word paused / live, or ``null`` to follow recordings."""
+
+    type: Literal["set_listen"] = "set_listen"
+    paused: Optional[bool] = None
+
+
+class StopSpeakingMessage(_Msg):
+    """Client → server: cut PAWN off now; the turn ends in IDLE (no re-listen)."""
+
+    type: Literal["stop_speaking"] = "stop_speaking"
+
+
+class PromptMessage(_Msg):
+    """Client → server: run ``text`` like a spoken command (text-only replies while recording)."""
+
+    type: Literal["prompt"] = "prompt"
+    text: str
+
+
 # --------------------------------------------------------------------- schema export
 
 SERVER_MESSAGES = (
@@ -268,13 +379,27 @@ SERVER_MESSAGES = (
     IntentEvent,
     ReplyEvent,
     BargeInEvent,
+    HushedEvent,
+    PromptRejectedEvent,
     AecEvent,
     FaultEvent,
     GainMessage,
+    LanguageMessage,
+    AudioRouteMessage,
     UiMessage,
     CommandsMessage,
 )
-CLIENT_MESSAGES = (SubscribeMessage, SetGainMessage, SetCommandMessage, UiActionMessage)
+CLIENT_MESSAGES = (
+    SubscribeMessage,
+    SetGainMessage,
+    SetLanguageMessage,
+    SetAudioRouteMessage,
+    SetCommandMessage,
+    UiActionMessage,
+    SetListenMessage,
+    StopSpeakingMessage,
+    PromptMessage,
+)
 
 
 def protocol_schema() -> dict:
@@ -296,3 +421,6 @@ def protocol_schema() -> dict:
         "x-client-messages": [m.__name__ for m in CLIENT_MESSAGES],
         "$defs": dict(sorted(defs.items())),
     }
+
+
+HelloMessage.model_rebuild()

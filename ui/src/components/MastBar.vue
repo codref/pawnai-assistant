@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { useHudUi } from "@/stores/ui";
+import AudioRouteChip from "./AudioRouteChip.vue";
+import LanguageChip from "./LanguageChip.vue";
+import ListenChip from "./ListenChip.vue";
 import StateChip from "./StateChip.vue";
 
 const ui = useHudUi();
@@ -15,6 +18,9 @@ const ui = useHudUi();
       <button type="button" class="hud-btn" :aria-pressed="ui.telemetry" @click="ui.toggleTelemetry()">Telemetry<kbd>D</kbd></button>
     </nav>
     <slot name="chips" />
+    <ListenChip />
+    <AudioRouteChip />
+    <LanguageChip />
     <StateChip />
   </header>
 </template>

@@ -20,6 +20,14 @@ from pawn_assistant.commands.text import normalize, strip_fillers
 
 logger = logging.getLogger(__name__)
 
+# Mid-conversation, another command's exact phrase or regex hit runs locally
+# (and the conversation goes on) only when the utterance is this short:
+# "metti un timer di 5 minuti" is a command, "che ore sono secondo te in
+# Giappone" is a question for the agent.
+FLOOR_ASIDE_MAX_WORDS = 5
+# Small talk is part of the conversation, never a local aside.
+FLOOR_NEVER_ASIDE = frozenset({UNKNOWN, "greeting"})
+
 
 class IntentParser(Protocol):
     resident: bool
@@ -157,6 +165,15 @@ class CommandRouter:
         if cmd is None or not self.registry.is_enabled(name):
             self.ctx.floor = None
             return None
+        try:
+            holds = cmd.holds_floor(self.ctx)
+        except Exception:  # noqa: BLE001
+            logger.exception("floor owner %s holds_floor failed", name)
+            holds = False
+        if not holds:
+            if self.ctx.floor == name:
+                self.ctx.floor = None
+            return None
         return cmd
 
     def _classify_floor(self, text: str, owner: Command) -> Optional[CommandResult]:
@@ -184,8 +201,15 @@ class CommandRouter:
         if fast is None:
             return None
         own = {i.name for i in owner.intents()}
-        exact_cancel = fast.intent == "cancel" and (fast.score or 0.0) >= 1.0
-        if fast.intent not in own and not exact_cancel:
+        exact = (fast.score or 0.0) >= 1.0
+        exact_cancel = fast.intent == "cancel" and exact
+        aside = (
+            exact
+            and fast.intent not in own
+            and fast.intent not in FLOOR_NEVER_ASIDE
+            and len(norm.split()) <= FLOOR_ASIDE_MAX_WORDS
+        )
+        if fast.intent not in own and not exact_cancel and not aside:
             return None
         if exact_cancel:
             self.ctx.last_active = owner.name  # "stop" ends the conversation
@@ -200,11 +224,14 @@ class CommandRouter:
 
     def handle(self, text: str) -> CommandResult:
         owner = self.floor_owner()
+        aside_of: Optional[Command] = None
         if owner is not None:
             routed = self._classify_floor(text, owner)
             if routed is None:
                 return self._handle_floor(text, owner)
             result = routed
+            if result.intent not in {i.name for i in owner.intents()} and result.intent != "cancel":
+                aside_of = owner  # a local command mid-conversation: the floor stays
         else:
             result = self.classify(text)
             if result.intent == UNKNOWN and self.chain:
@@ -228,11 +255,19 @@ class CommandRouter:
             logger.exception("handler %s failed", result.intent)
             fallback = self.registry.handler_for(UNKNOWN)
             result.reply = fallback({}, self.ctx) if fallback else ""
+        if aside_of is not None and self.ctx.floor == aside_of.name:
+            self._aside(aside_of, text, result.reply, result.intent)
         logger.info(
             "command %r → %s %s via %s (%.0f ms) → %r",
             text, result.intent, result.slots, result.source, result.parse_ms, result.reply,
         )
         return result
+
+    def _aside(self, owner: Command, text: str, reply: str, source: str) -> None:
+        try:
+            owner.on_floor_aside(text, reply, source, self.ctx)
+        except Exception:  # noqa: BLE001
+            logger.exception("floor owner %s on_floor_aside failed", owner.name)
 
     def _handle_floor(self, text: str, owner: Command) -> CommandResult:
         self.ctx.utterance = text
@@ -246,6 +281,7 @@ class CommandRouter:
                 skipped = [f"{owner.name}: unreachable"]
                 answered = self._chain_reply(text, exclude=owner.name, skipped=skipped)
                 if answered is not None:
+                    self._aside(owner, text, answered.reply, answered.source)
                     return answered
                 result.skipped = skipped
                 reply = owner.converse(text, self.ctx)

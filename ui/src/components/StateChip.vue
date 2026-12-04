@@ -8,7 +8,15 @@ const connected = socket.connected;
 
 <template>
   <div v-if="!connected" class="hud-chip state lost" role="status">LINK LOST</div>
-  <div v-else-if="tel.status.wake_paused && tel.state === 'IDLE'" class="hud-chip state" data-state="PAUSED" role="status" title="Wake word paused (P)">PAUSED</div>
+  <div
+    v-else-if="tel.status.wake_paused && tel.state === 'IDLE'"
+    class="hud-chip state"
+    data-state="PAUSED"
+    role="status"
+    :title="tel.status.wake_pause_reason === 'recording' ? 'Muted while recording (P to listen)' : 'Wake word paused (P)'"
+  >
+    PAUSED
+  </div>
   <div v-else class="hud-chip state" :data-state="tel.state" role="status" aria-live="polite">{{ tel.state }}</div>
 </template>
 

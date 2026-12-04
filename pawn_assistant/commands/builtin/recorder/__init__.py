@@ -141,6 +141,8 @@ class RecorderCommand(Command):
         self.relay.start()
 
     def shutdown(self) -> None:
+        if self.ctx is not None:
+            self.ctx.set_recording(False, False)  # listen mode must not stay muted
         if self.relay is not None:
             self.relay.stop()
         if self.host is not None:
@@ -170,6 +172,13 @@ class RecorderCommand(Command):
         ctx = self.ctx
         if ctx is None:
             return
+        amb = status.get("ambient") or {}
+        cur = amb.get("current") if isinstance(amb, dict) else None
+        capturing = bool(cur and not cur.get("closed"))
+        try:
+            ctx.set_recording(bool(status.get("recording")), capturing)
+        except Exception:  # noqa: BLE001
+            logger.exception("listen mode update failed")
         wid = self.widget_id("session")
         names = {e["name"] for e in events}
         if status.get("recording"):

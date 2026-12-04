@@ -91,11 +91,20 @@ def install_settings_routes(
         wl = loop()
         if wl is None:
             raise HTTPException(status_code=503, detail="wake loop not running")
-        paused = body.get("paused")
-        if paused is None:
-            paused = not getattr(wl, "wake_paused", False)  # toggle
-        wl.set_wake_paused(bool(paused))
-        return {"wake_paused": wl.wake_paused}
+        # {} toggles; {"paused": true|false} forces; {"paused": null} or
+        # {"auto": true} follows recordings again (listen mode).
+        if body.get("auto") or ("paused" in body and body["paused"] is None):
+            wl.set_wake_paused(None)
+        else:
+            paused = body.get("paused")
+            if paused is None:
+                paused = not getattr(wl, "wake_paused", False)  # toggle
+            wl.set_wake_paused(bool(paused))
+        return {
+            "wake_paused": wl.wake_paused,
+            "wake_pause_reason": getattr(wl, "wake_pause_reason", None),
+            "wake_override": getattr(wl, "wake_override", None),
+        }
 
     @app.get("/api/audio/devices")
     async def devices() -> dict:

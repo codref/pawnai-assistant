@@ -8,7 +8,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -106,7 +106,7 @@ class PiperTTS:
         self._unload_timer.daemon = True
         self._unload_timer.start()
 
-    def synthesize(self, text: str) -> Speech:
+    def synthesize(self, text: str, lang: Optional[str] = None) -> Speech:  # noqa: ARG002 — one voice
         self.load()
         from piper import SynthesisConfig
 
@@ -129,9 +129,67 @@ class PiperTTS:
         self._schedule_unload()
         return Speech(pcm, rate, synth_ms)
 
-    def speak(self, text: str) -> Speech:
+    def speak(self, text: str, lang: Optional[str] = None) -> Speech:
         """Synthesize and play (blocking until playback ends)."""
-        speech = self.synthesize(text)
+        speech = self.synthesize(text, lang)
+        if speech.pcm:
+            play_pcm(speech.pcm, speech.sample_rate, block=True)
+        return speech
+
+
+class PiperVoices:
+    """``PiperTTS`` surface over one Piper voice per language.
+
+    ``voice_for(lang)`` names the voice (``LanguageSettings.voice``); each voice
+    loads on first use and unloads after its own idle time, so a language used
+    once does not stay in RAM. ``load()`` (prefetch) loads only the default.
+    """
+
+    def __init__(self, default: PiperTTS, voice_for: Callable[[Optional[str]], str], **kw) -> None:
+        self.default = default
+        self.voice_for = voice_for
+        self._kw = kw
+        self._voices: dict[str, PiperTTS] = {default.voice: default}
+        self._lock = threading.Lock()
+
+    def _engine(self, lang: Optional[str]) -> PiperTTS:
+        voice = (self.voice_for(lang) if lang else "") or self.default.voice
+        with self._lock:
+            eng = self._voices.get(voice)
+            if eng is None:
+                kw = dict(self._kw)
+                # Speaker ids belong to one multi-speaker voice, not to the others.
+                kw.pop("speaker_id", None)
+                eng = self._voices[voice] = PiperTTS(voice=voice, **kw)
+            return eng
+
+    @property
+    def voice(self) -> str:
+        return self.default.voice
+
+    @property
+    def resident(self) -> bool:
+        return self.default.resident
+
+    def load(self) -> None:
+        self.default.load()
+
+    def unload(self) -> None:
+        for eng in list(self._voices.values()):
+            eng.unload()
+
+    def synthesize(self, text: str, lang: Optional[str] = None) -> Speech:
+        eng = self._engine(lang)
+        try:
+            return eng.synthesize(text)
+        except Exception:
+            if eng is self.default:
+                raise
+            logger.exception("Piper voice %s failed — using %s", eng.voice, self.default.voice)
+            return self.default.synthesize(text)
+
+    def speak(self, text: str, lang: Optional[str] = None) -> Speech:
+        speech = self.synthesize(text, lang)
         if speech.pcm:
             play_pcm(speech.pcm, speech.sample_rate, block=True)
         return speech

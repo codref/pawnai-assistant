@@ -56,6 +56,8 @@ def env():
     pawn.client = FakeClient()
     pawn.clock = Clock()
     pawn.cue = lambda: None
+    pawn.scheduled = []
+    pawn.schedule = lambda delay, fn: pawn.scheduled.append((delay, fn))
     yield ctx, router, pawn
     reg.shutdown()
 
@@ -72,7 +74,7 @@ def test_start_takes_floor_and_routes_free_text(env):
     res = router.handle("Pawn, iniziamo una conversazione")
     assert res.intent == "pawn.start" and res.reply == "Dimmi."
     assert ctx.floor == "pawn" and ctx.ui.is_open(CHAT_WIDGET)
-    assert ctx.floor_listen_ms == 8000.0
+    assert ctx.floor_listen_ms == 45000.0  # hot window: a conversation, not a command
 
     # Would normally be the clock intent — inside a conversation it goes to pawn.
     res = router.handle("che ore sono secondo te in Giappone")
@@ -141,19 +143,17 @@ def test_unlock_outside_conversation_starts_one(env):
     assert ctx.floor == "pawn" and ctx.ui.is_open(KEYPAD_WIDGET)
 
 
-def test_unlock_expires_and_resets_on_end(env):
+def test_unlock_is_timed_not_tied_to_the_conversation(env):
     ctx, router, pawn = env
     router.handle("parliamo")
     router.handle("sblocca le sessioni")
     pawn.on_ui_action(KEYPAD_WIDGET, "submit", {"code": "4321"})
-    pawn.clock.t += 15 * 60 + 1
-    router.handle("ciao")
-    assert pawn.client.calls[-1]["access"] == "chat"
-
-    router.handle("sblocca le sessioni")
-    pawn.on_ui_action(KEYPAD_WIDGET, "submit", {"code": "4321"})
-    router.handle("fine conversazione")
+    router.handle("fine conversazione")  # ending the conversation keeps the unlock
     router.handle("parliamo")
+    router.handle("ciao")
+    assert pawn.client.calls[-1]["access"] == "full"
+
+    pawn.clock.t += 15 * 60 + 1  # …until its window runs out
     router.handle("ciao")
     assert pawn.client.calls[-1]["access"] == "chat"
 
@@ -173,8 +173,60 @@ def test_lockout_after_three_failures(env):
     assert pawn.access == "full"
 
 
-def test_floor_timeout_ends_unless_keypad_open(env):
+def test_floor_timeout_pauses_then_the_wake_word_continues(env):
     ctx, router, pawn = env
+    router.handle("parliamo")
+    router.handle("mi chiamo Davide")
+    key = pawn.conversation
+    pawn.on_floor_timeout(ctx)  # hot window over: warm, quietly
+    assert ctx.floor == "pawn" and pawn.phase == "warm" and _alerts(ctx) == []
+    assert ctx.ui.data(CHAT_WIDGET)["phase"] == "warm"
+    assert ctx.ui.data(CHAT_WIDGET)["paused_until_s"] == 600
+    assert [d for d, _ in pawn.scheduled] == [600.5]
+
+    pawn.clock.t += 5 * 60
+    res = router.handle("come mi chiamo?")  # after the wake word: same conversation
+    assert res.source == "floor" and pawn.phase == "hot"
+    assert pawn.client.calls[-1]["conversation"] == key
+    assert [t["text"] for t in ctx.ui.data(CHAT_WIDGET)["turns"]][0] == "mi chiamo Davide"
+
+
+def test_warm_conversation_ends_quietly_after_the_idle_window(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    router.handle("ciao")
+    key = pawn.conversation
+    pawn.on_floor_timeout(ctx)
+    pawn.clock.t += 10 * 60 + 1
+    pawn.scheduled[-1][1]()  # the timer fires
+    assert ctx.floor is None and not pawn.in_conversation and not ctx.ui.is_open(CHAT_WIDGET)
+    assert _alerts(ctx) == [] and pawn.conversation == key  # the topic stays
+    assert router.handle("parliamo").reply == "Riprendiamo. Dimmi."
+
+
+def test_stale_warm_timer_does_nothing_after_a_new_turn(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    pawn.on_floor_timeout(ctx)
+    stale = pawn.scheduled[-1][1]
+    router.handle("ciao")  # back to hot
+    pawn.clock.t += 10 * 60 + 1
+    stale()
+    assert ctx.floor == "pawn" and pawn.phase == "hot"
+
+
+def test_router_ends_a_lapsed_warm_conversation_before_routing(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    pawn.on_floor_timeout(ctx)
+    pawn.clock.t += 10 * 60 + 1
+    res = router.handle("che ore sono")
+    assert res.intent == "time.now" and ctx.floor is None
+
+
+def test_no_warm_window_ends_on_timeout(env):
+    ctx, router, pawn = env
+    pawn.config["conversation_idle_minutes"] = 0
     router.handle("parliamo")
     router.handle("sblocca le sessioni")
     pawn.on_floor_timeout(ctx)
@@ -182,6 +234,19 @@ def test_floor_timeout_ends_unless_keypad_open(env):
     ctx.ui.close(KEYPAD_WIDGET)
     pawn.on_floor_timeout(ctx)
     assert ctx.floor is None and _alerts(ctx)[-1] == "Ok, a dopo."
+
+
+def test_old_followup_timeout_key_still_sets_the_hot_window(env):
+    ctx, router, pawn = env
+    pawn.config["followup_timeout_s"] = 20
+    router.handle("parliamo")
+    assert ctx.floor_listen_ms == 20000.0
+    pawn.config["listen_s"] = 60
+    router.handle("ciao")
+    assert ctx.floor_listen_ms == 20000.0  # set when the floor opens
+    router.handle("fine conversazione")
+    router.handle("parliamo")
+    assert ctx.floor_listen_ms == 60000.0
 
 
 def test_disable_releases_floor(env):
@@ -228,12 +293,41 @@ def test_loop_reopens_mic_while_floor_held(env):
 
 
 def test_followup_timeout_asks_owner(env):
-    ctx, router, _ = env
+    ctx, router, pawn = env
     loop = _loop(router)
     router.handle("parliamo")
     loop._on_followup_timeout()
-    assert ctx.floor is None and loop.calls == ["idle"]
-    assert _alerts(ctx)[-1] == "Ok, a dopo."
+    assert loop.calls == ["idle"]  # mic closed…
+    assert ctx.floor == "pawn" and pawn.phase == "warm"  # …conversation paused
+    assert _alerts(ctx) == []
+
+
+@pytest.mark.parametrize("text,noise", [
+    ("", True), ("Mmm.", True), ("uh, hm", True), ("…", True),
+    ("sì", False), ("ok", False), ("No.", False), ("e poi?", False),
+])
+def test_followup_noise(text, noise):
+    from pawn_assistant.pipeline.loop import is_followup_noise
+
+    assert is_followup_noise(text) is noise
+
+
+def test_noise_in_the_followup_keeps_listening_for_what_is_left(env):
+    import time as _time
+
+    ctx, router, _ = env
+    loop = _loop(router)
+    loop._follow_up_listen = lambda **k: loop.calls.append(("followup", round(k["wait_ms"], -3), k["beep"]))
+    loop._on_followup_timeout = lambda: loop.calls.append("timeout")
+    router.handle("parliamo")
+    loop._followup_deadline = _time.monotonic() + 20.0
+    loop._followup_noise = True
+    loop._after_turn()
+    assert loop.calls == [("followup", 20000.0, False)]
+    loop._followup_deadline = _time.monotonic() + 0.5
+    loop._followup_noise = True
+    loop._after_turn()
+    assert loop.calls[-1] == "timeout"
 
 
 def test_floor_reply_spoken_verbatim_by_sentence(env):
@@ -392,7 +486,7 @@ def test_conversation_continues_across_wakes(env):
     assert [t["text"] for t in turns][:2] == ["mi chiamo Davide", "Ciao, eccomi."]
 
 
-def test_unlock_does_not_survive_a_wake(env):
+def test_unlock_survives_closing_the_chat_and_new_topic_locks(env):
     ctx, router, pawn = env
     router.handle("parliamo")
     router.handle("sblocca le sessioni")
@@ -400,7 +494,49 @@ def test_unlock_does_not_survive_a_wake(env):
     pawn.on_ui_action(CHAT_WIDGET, "close", {})
     router.handle("parliamo")
     router.handle("ciao")
+    assert pawn.client.calls[-1]["access"] == "full"
+    router.handle("nuova conversazione")
+    router.handle("ciao")
     assert pawn.client.calls[-1]["access"] == "chat"
+
+
+def test_unmatched_speech_after_the_end_keeps_topic_turns_and_unlock(env):
+    ctx, router, pawn = env
+    router.chain = ["pawn"]
+    router.handle("parliamo")
+    router.handle("sblocca le sessioni")
+    pawn.on_ui_action(KEYPAD_WIDGET, "submit", {"code": "4321"})
+    router.handle("riassumi l'ultima sessione")
+    key = pawn.conversation
+    router.handle("fine conversazione")
+    res = router.handle("cosa ti ho chiesto?")  # the reply chain, not "parliamo"
+    assert res.source == "pawn"
+    assert pawn.client.calls[-1]["conversation"] == key
+    assert pawn.client.calls[-1]["access"] == "full"
+    texts = [t["text"] for t in ctx.ui.data(CHAT_WIDGET)["turns"]]
+    assert "riassumi l'ultima sessione" in texts and texts[-2] == "cosa ti ho chiesto?"
+    assert ctx.floor == "pawn" and pawn.phase == "hot"
+
+
+def test_local_command_mid_conversation_keeps_the_floor(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    calls = len(pawn.client.calls)
+    res = router.handle("che ore sono")
+    assert res.intent == "time.now" and res.source == "fastpath"
+    assert len(pawn.client.calls) == calls  # never sent to the agent
+    assert ctx.floor == "pawn" and pawn.in_conversation
+    turns = ctx.ui.data(CHAT_WIDGET)["turns"]
+    assert turns[-2]["text"] == "che ore sono" and turns[-1]["source"] == "time.now"
+    res = router.handle("che ore sono secondo te in Giappone")  # a question: the agent's
+    assert res.source == "floor"
+
+
+def test_chat_widget_shows_the_session(env):
+    ctx, router, pawn = env
+    router.handle("parliamo")
+    data = ctx.ui.data(CHAT_WIDGET)
+    assert data["phase"] == "hot" and data["session"] == pawn.conversation[-6:]
 
 
 def test_local_key_rolls_over_after_idle(env):
@@ -566,6 +702,7 @@ def _chain_env(chain, local=None):
     pawn.client = SessionClient()
     pawn.clock = Clock()
     pawn.cue = lambda: None
+    pawn.schedule = lambda delay, fn: None
     pawn.device_id = "dev"
     return ctx, router, pawn, reg
 
@@ -579,8 +716,12 @@ def test_session_rolls_across_conversations_and_new_starts_over():
         assert pawn.client.calls[-1]["model"] == "groq@fast" and pawn.client.calls[-1]["device_id"] == "dev"
         router.handle("fine conversazione")
         assert ctx.floor is None and pawn.conversation == "voice:dev:1"
-        router.handle("parliamo")  # next wake: asks the server again, which resumes
-        assert len(pawn.client.sessions) == 2 and pawn.conversation == "voice:dev:1"
+        router.handle("parliamo")  # next wake: the cached key, no new lookup
+        assert len(pawn.client.sessions) == 1 and pawn.conversation == "voice:dev:1"
+        pawn.clock.t += 8 * 3600 + 1  # idled out: ask the server again
+        router.handle("fine conversazione")
+        router.handle("parliamo")
+        assert len(pawn.client.sessions) == 2
         res = router.handle("nuova conversazione")
         assert res.intent == "pawn.new" and "nuova" in res.reply.lower()
         assert pawn.client.sessions[-1]["new"] is True and pawn.conversation == "voice:dev:2"
@@ -661,6 +802,8 @@ def test_floor_holder_offline_hands_the_turn_to_local():
         res = router.handle("dimmi qualcosa di bello")
         assert res.source == "local" and res.reply == "offline ok"
         assert res.skipped == ["pawn: unreachable"]
+        turn = ctx.ui.data(CHAT_WIDGET)["turns"][-1]  # shown in the same chat, tagged
+        assert turn == {"who": "pawn", "text": "offline ok", "source": "local"}
     finally:
         reg.shutdown()
 
@@ -735,3 +878,34 @@ def test_drop_failure_says_a_short_line(env):
     ctx.lang = "en"
     res = router.handle("note: call Anna")
     assert res.reply == "I couldn't save the note."
+
+
+def test_local_replier_sees_what_pawn_said():
+    from pawn_assistant.commands.local_reply import LocalReplier
+
+    class LLM:
+        def __init__(self) -> None:
+            self.seen: list[list[dict[str, str]]] = []
+
+        def stream_chat(self, messages, **_kw):
+            self.seen.append(messages)
+            yield "Si chiama Davide."
+
+    ctx, router, pawn, reg = _chain_env(["pawn", "local"])
+    try:
+        llm = LLM()
+        router.local_reply = LocalReplier(llm, dialog=ctx.dialog)
+        router.handle("parliamo")
+        router.handle("mi chiamo Davide")
+        pawn.client.fail = True
+        res = router.handle("come mi chiamo?")
+        assert res.source == "local"
+        contents = [m["content"] for m in llm.seen[-1]]
+        assert contents[1:] == ["mi chiamo Davide", "Ciao, eccomi.", "come mi chiamo?"]
+        assert [e.source for e in ctx.dialog.recent(5)] == ["pawn", "local"]
+        pawn.client.fail = False
+        pawn.down_until = 0.0
+        router.handle("nuova conversazione")
+        assert len(ctx.dialog) == 0
+    finally:
+        reg.shutdown()

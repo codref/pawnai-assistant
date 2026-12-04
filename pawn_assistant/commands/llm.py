@@ -137,7 +137,8 @@ def build_system_prompt(intents: Optional[Iterable[Intent]] = None) -> str:
     intents = _resolve(intents)
     slot_order = list(all_slot_names(intents))
     lines = [
-        "You are the command parser of a voice assistant. The user speaks Italian or English;",
+        "You are the command parser of a voice assistant. The user speaks Italian, English or",
+        "another language (the intents and slots stay the same in every language);",
         "the text comes from speech recognition and may contain mistakes.",
         "Reply with ONE JSON object: the intent plus only the slots the user mentioned.",
         "",

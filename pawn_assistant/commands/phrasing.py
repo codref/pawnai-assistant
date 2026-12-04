@@ -50,14 +50,21 @@ class PhraseSettings:
     next_sentence_timeout_s: float = 3.0
     # None = every intent; otherwise only these (plus ALERT_INTENT if listed).
     intents: Optional[frozenset[str]] = None
+    # Multilingual: persona per language ("" / missing = built-in for that language).
+    personas: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_settings(cls, settings: Any) -> "PhraseSettings":
         """Build from the app ``Settings`` (``phrase_*`` fields)."""
-        lang = settings.reply_language
+        langs = settings.language_settings() if hasattr(settings, "language_settings") else None
+        lang = langs.default if langs is not None and langs.explicit else settings.reply_language
         persona = (settings.phrase_persona or "").strip()
+        personas: dict[str, str] = {}
+        if langs is not None and langs.explicit:
+            personas = {c: langs.persona(c) for c in langs.allowed if langs.persona(c)}
+            persona = personas.get(lang, "")
         if not persona:
-            persona = DEFAULT_PERSONA_IT if lang == "it" else DEFAULT_PERSONA_EN
+            persona = default_persona(lang)
         raw = settings.phrase_intents
         if raw is None or (isinstance(raw, str) and raw.strip().lower() in ("", "all", "*")):
             intents = None
@@ -74,7 +81,27 @@ class PhraseSettings:
             max_sentences=max(1, int(settings.phrase_max_sentences)),
             first_sentence_timeout_s=float(settings.phrase_first_sentence_timeout_s),
             intents=intents,
+            personas=personas,
         )
+
+    def persona_for(self, lang: str) -> str:
+        if lang == self.lang:
+            return self.persona
+        return (self.personas.get(lang) or "").strip() or default_persona(lang)
+
+
+def default_persona(lang: str) -> str:
+    return DEFAULT_PERSONA_IT if lang == "it" else DEFAULT_PERSONA_EN
+
+
+# Languages handlers write replies in (``CommandContext.t``); any other turn
+# language gets the English text, which phrasing translates.
+CANONICAL_LANGS = ("it", "en")
+
+
+def canonical_lang(lang: str) -> str:
+    """Language of the handler's canonical text for a turn in ``lang``."""
+    return lang if lang in CANONICAL_LANGS else "en"
 
 
 # --------------------------------------------------------------------- prompt
@@ -116,15 +143,20 @@ def _registry(registry: Any = None) -> Any:
 
 
 def fewshot_turns(intent: str, lang: str = "it", registry: Any = None) -> list[dict[str, str]]:
-    """Chat turns demonstrating ``intent`` (static per intent → cacheable prefix)."""
+    """Chat turns demonstrating ``intent`` (static per intent → cacheable prefix).
+
+    A language without its own rows borrows the English ones (the system prompt
+    and the ``REPLY IN`` line keep the answer in the right language)."""
     turns: list[dict[str, str]] = []
-    for said, fact, mood, now, reply in _registry(registry).fewshot_rows(intent, lang):
+    reg = _registry(registry)
+    rows = reg.fewshot_rows(intent, lang) or (reg.fewshot_rows(intent, "en") if lang not in CANONICAL_LANGS else ())
+    for said, fact, mood, now, reply in rows:
         turns.append({"role": "user", "content": user_message(intent, said, fact, mood, now)})
         turns.append({"role": "assistant", "content": reply})
     return turns
 
 
-def part_of_day(hour: int, lang: str = "it") -> str:
+def part_of_day(hour: int, lang: str = "it") -> str:  # it → Italian words, anything else English
     parts = _PARTS_IT if lang == "it" else _PARTS_EN
     if hour < 6:
         return parts[0]
@@ -142,8 +174,12 @@ def user_message(intent: str, user_text: str, canonical: str, mood: str, now: st
 
 def build_phrase_prompt(persona: str, lang: str = "it") -> str:
     """Static system prompt — byte-identical across calls so its KV prefix is cached."""
-    language = "Italian" if lang == "it" else "English"
+    from pawn_assistant.lang import lang_name
+
+    language = lang_name(lang)
     lines = [persona.strip(), "", *_RULES_EN, f"- Always reply in {language}."]
+    if lang not in CANONICAL_LANGS:
+        lines.append(f"- FACT may be in another language: translate it into {language}.")
     return "\n".join(lines)
 
 
@@ -196,10 +232,18 @@ def clean_sentence(text: str) -> Optional[str]:
 # (stems in the canonical text, stems accepted in the reply)
 _UNIT_GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("minut",), ("minut",)),
-    (("second",), ("second",)),
-    (("ore", "un'ora", "hour"), ("ora", "ore", "un'ora", "l'ora", "hour")),
+    (("second",), ("second", "sekund", "segund")),
+    (
+        ("ore", "un'ora", "hour"),
+        ("ora", "ore", "un'ora", "l'ora", "hour", "heure", "stunde", "hora", "uur", "godzin"),
+    ),
 )
-_NEGATION = ("non", "nessun", "niente", "nulla", "no", "not", "nothing", "didn")
+_NEGATION = (
+    "non", "nessun", "niente", "nulla", "no", "not", "nothing", "didn",
+    # French / German / Spanish / Portuguese / Dutch, for translated replies
+    "pas", "aucun", "aucune", "rien", "nicht", "kein", "keine", "keinen", "nichts",
+    "nada", "ningún", "ninguno", "ninguna", "não", "nenhum", "nenhuma", "niet", "geen",
+)
 
 
 def _words(text: str) -> set[str]:
@@ -242,11 +286,16 @@ def allowed_numbers(canonical: str) -> set[str]:
     return allowed
 
 
-def facts_kept(text: str, canonical: str) -> bool:
+def facts_kept(text: str, canonical: str, *, translated: bool = False) -> bool:
+    """Numbers (and, same language, weekday/month names) of ``canonical`` survive.
+
+    ``translated``: the reply is in another language than ``canonical``, so its
+    weekday/month names are translations: only the numbers are checked.
+    """
     digits, words = required_facts(canonical)
     found_digits = set(_DIGITS.findall(text))
     found_words = {w.lower() for w in _WORD.findall(text)}
-    return digits <= found_digits and words <= found_words
+    return digits <= found_digits and (translated or words <= found_words)
 
 
 def no_new_facts(text: str, canonical: str) -> bool:
@@ -286,12 +335,19 @@ class ReplyPhraser:
         self.settings = settings or PhraseSettings()
         self.registry = _registry(registry)
         self.system_prompt = build_phrase_prompt(self.settings.persona, self.settings.lang)
+        self._prompts: dict[str, str] = {self.settings.lang: self.system_prompt}
         self.now = now
         self.rng = rng or random.Random()
         self._last_mood = ""
 
-    def _pick_mood(self) -> str:
-        moods = MOODS_IT if self.settings.lang == "it" else MOODS_EN
+    def _system_prompt(self, lang: str) -> str:
+        prompt = self._prompts.get(lang)
+        if prompt is None:
+            prompt = self._prompts[lang] = build_phrase_prompt(self.settings.persona_for(lang), lang)
+        return prompt
+
+    def _pick_mood(self, lang: Optional[str] = None) -> str:
+        moods = MOODS_IT if (lang or self.settings.lang) == "it" else MOODS_EN
         mood = self.rng.choice([m for m in moods if m != self._last_mood])
         self._last_mood = mood
         return mood
@@ -303,14 +359,25 @@ class ReplyPhraser:
         return allowed is None or intent in allowed
 
     def messages(
-        self, intent: str, user_text: str, canonical: str, mood: Optional[str] = None
+        self,
+        intent: str,
+        user_text: str,
+        canonical: str,
+        mood: Optional[str] = None,
+        lang: Optional[str] = None,
     ) -> list[dict[str, str]]:
-        mood = mood or self._pick_mood()
-        now = part_of_day(self.now().hour, self.settings.lang)
+        lang = lang or self.settings.lang
+        mood = mood or self._pick_mood(lang)
+        now = part_of_day(self.now().hour, lang)
+        user = user_message(intent, user_text, canonical, mood, now)
+        if lang not in CANONICAL_LANGS:
+            from pawn_assistant.lang import lang_name
+
+            user += f"\nREPLY IN: {lang_name(lang)}"
         return [
-            {"role": "system", "content": self.system_prompt},
-            *fewshot_turns(intent, self.settings.lang, self.registry),
-            {"role": "user", "content": user_message(intent, user_text, canonical, mood, now)},
+            {"role": "system", "content": self._system_prompt(lang)},
+            *fewshot_turns(intent, lang, self.registry),
+            {"role": "user", "content": user},
         ]
 
     def warmup(self) -> None:
@@ -332,11 +399,16 @@ class ReplyPhraser:
     # -- generation ------------------------------------------------------
 
     def _raw_sentences(
-        self, intent: str, user_text: str, canonical: str, abort: threading.Event
+        self,
+        intent: str,
+        user_text: str,
+        canonical: str,
+        abort: threading.Event,
+        lang: Optional[str] = None,
     ) -> Iterator[str]:
         s = self.settings
         stream = self.llm.stream_chat(
-            self.messages(intent, user_text, canonical),
+            self.messages(intent, user_text, canonical, lang=lang),
             temperature=s.temperature,
             top_p=s.top_p,
             repeat_penalty=s.repeat_penalty,
@@ -359,21 +431,29 @@ class ReplyPhraser:
                 close()
 
     def sentences(
-        self, intent: str, user_text: str, canonical: str, stats: Optional[PhraseStats] = None
+        self,
+        intent: str,
+        user_text: str,
+        canonical: str,
+        stats: Optional[PhraseStats] = None,
+        lang: Optional[str] = None,
     ) -> Iterator[str]:
         """Validated sentences, generated on a worker thread under a deadline.
 
         Raises ``PhraseFailed`` if nothing usable arrives for the first sentence
         (guard, timeout, error). Later problems just end the reply early.
+        ``lang`` = the turn's language (default: the configured one).
         """
         s = self.settings
+        lang = lang or s.lang
+        translated = lang not in CANONICAL_LANGS
         stats = stats if stats is not None else PhraseStats()
         out: "queue.Queue[Any]" = queue.Queue()
         abort = threading.Event()
         t0 = time.perf_counter()
 
         def _produce() -> None:
-            gen = self._raw_sentences(intent, user_text, canonical, abort)
+            gen = self._raw_sentences(intent, user_text, canonical, abort, lang)
             try:
                 for sent in gen:
                     if abort.is_set():
@@ -416,7 +496,7 @@ class ReplyPhraser:
                 if count == 0:
                     if (
                         sent is None
-                        or not facts_kept(sent, canonical)
+                        or not facts_kept(sent, canonical, translated=translated)
                         or not no_new_facts(sent, canonical)
                         or not meaning_kept(sent, canonical)
                     ):
@@ -433,11 +513,13 @@ class ReplyPhraser:
             abort.set()
             stats.gen_ms = (time.perf_counter() - t0) * 1000.0
 
-    def phrase(self, intent: str, user_text: str, canonical: str) -> tuple[str, PhraseStats]:
+    def phrase(
+        self, intent: str, user_text: str, canonical: str, lang: Optional[str] = None
+    ) -> tuple[str, PhraseStats]:
         """Whole phrased reply (blocking), or the canonical text on failure."""
         stats = PhraseStats()
         try:
-            text = " ".join(self.sentences(intent, user_text, canonical, stats))
+            text = " ".join(self.sentences(intent, user_text, canonical, stats, lang))
         except PhraseFailed as exc:
             stats.reason = str(exc)
             return canonical, stats
