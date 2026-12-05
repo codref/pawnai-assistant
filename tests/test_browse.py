@@ -242,6 +242,57 @@ def test_error_message_and_codes() -> None:
     assert BrowseBridge("browse", runner=runner).connected() is False
 
 
+class RelayCli:
+    """Browse 0.1.x: the relay starts on the first tool call; ``status`` alone does not start it."""
+
+    RELAY_DOWN = {"relay": {"running": False, "endpoint": "http://127.0.0.1:19988"}, "setup": {"installed": True}}
+
+    def __init__(self, reconnect_polls: int = 2) -> None:
+        self.running = False
+        self.reconnect_polls = reconnect_polls  # status polls before the extension is back
+        self.tools: list[str] = []
+
+    def __call__(self, argv, timeout_s):
+        tool = argv[1]
+        if tool == "status":
+            if not self.running:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(self.RELAY_DOWN), "")
+            ok = self.reconnect_polls <= 0
+            self.reconnect_polls -= 1
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"connected": ok, "relay": {"pid": 1}}), "")
+        self.tools.append(tool)
+        self.running = True
+        return subprocess.CompletedProcess(argv, 0, '{"tabs":[]}', "")
+
+
+def _clocked(bridge: BrowseBridge) -> list[float]:
+    t = [0.0]
+    bridge.mono = lambda: t[0]
+
+    def sleep(s: float) -> None:
+        t[0] += s
+
+    bridge.sleep = sleep
+    return t
+
+
+def test_connected_wakes_stopped_relay() -> None:
+    cli = RelayCli(reconnect_polls=3)
+    bridge = BrowseBridge("browse", runner=cli)
+    _clocked(bridge)
+    assert bridge.connected() is True
+    assert cli.tools == ["tabs"]  # one read-only wake call
+    assert BrowseBridge("browse", runner=cli).connected() is True and cli.tools == ["tabs"]  # relay up: no wake
+
+
+def test_connected_gives_up_when_browser_stays_offline() -> None:
+    cli = RelayCli(reconnect_polls=10**6)
+    bridge = BrowseBridge("browse", runner=cli)
+    t = _clocked(bridge)
+    assert bridge.connected(wait_s=5.0) is False
+    assert cli.tools == ["tabs"] and 5.0 <= t[0] <= 6.0
+
+
 def test_bridge_passes_args_as_json() -> None:
     seen: list[list[str]] = []
 

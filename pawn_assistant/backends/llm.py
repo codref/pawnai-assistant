@@ -66,6 +66,11 @@ class RemoteIntentLLM:
         content = out.get("content")
         raw = content if isinstance(content, str) else json.dumps(content or {}, ensure_ascii=False)
         self.last_model = out.get("model")
+        if not raw.strip() or raw.strip() == "{}":
+            # No JSON at all (e.g. a reasoning model spent its budget thinking):
+            # a failed call, not "unknown" — else every command would silently
+            # fall through to the agent. The chain trips this role and falls back.
+            raise EdgeError(f"empty intent from {self.last_model or 'server'}")
         intent, slots = parse_output(raw.strip(), self._names)
         return LLMParse(intent=intent, slots=slots, infer_ms=(time.perf_counter() - t0) * 1000.0, raw=raw)
 

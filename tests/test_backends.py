@@ -188,6 +188,18 @@ def test_unreachable_falls_back_then_skips_then_retries() -> None:
     assert client.calls == ["intent", "intent"]
 
 
+def test_empty_remote_intent_falls_back_to_local() -> None:
+    # A reasoning model that thought through its whole budget: no JSON at all.
+    # That must not read as "unknown" (→ the agent hallucinates the action).
+    client = FakeClient()
+    client.intent = lambda *a, **k: {"content": "", "model": "ollama@gemma4:26b"}
+    llm, _remote, local = _llm(client)
+    assert llm.parse("riproduci bbc radio 2").intent == "time.now"  # the local answer
+    assert local.loads == 1
+    assert llm.chain.status.last_used == "local"
+    assert "empty intent" in llm.chain.status.skipped[0]
+
+
 def test_error_cooldown_is_shorter() -> None:
     clock = Clock()
     client = FakeClient(fail=EdgeError("HTTP 500", status=500))

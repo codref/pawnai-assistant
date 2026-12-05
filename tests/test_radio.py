@@ -120,6 +120,9 @@ def test_icy_title_any_case():
         ("metti un po' di musica", {}),
         ("Radio Capital!", {"station": "radio capital"}),
         ("play bbc radio 1", {"station": "bbc radio 1"}),
+        ("Riproduci BBC Radio 2.", {"station": "bbc radio 2"}),
+        ("suonami radio deejay", {"station": "radio deejay"}),
+        ("fai partire la radio", {}),
     ],
 )
 def test_fastpath_radio_play(text, slots):

@@ -37,6 +37,7 @@ COUNTRY_PROBE = 6
 
 _VERBS = (
     r"(?:metti(?:mi)?|accendi|ascolta(?:re)?|ascoltiamo|fammi sentire|fammi ascoltare"
+    r"|riproduci|suona(?:mi)?|avvia|fai partire|manda"
     r"|sintonizza(?:ti)?(?:\s+su)?|vai su|play|put on|turn on|tune in to|tune to|listen to)"
 )
 _PLAY_RE = re.compile(rf"^{_VERBS}\s+(?:(?:un po di|la|il|lo|una|uno|un|the|some|a)\s+)?(?P<rest>.+)$")

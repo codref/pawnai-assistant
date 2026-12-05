@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -203,6 +204,8 @@ class BrowseBridge:
         self.binary = binary or default_binary()
         self.runner: Runner = runner or _subprocess_runner
         self.timeout_s = timeout_s
+        self.mono: Callable[[], float] = time.monotonic
+        self.sleep: Callable[[float], None] = time.sleep
 
     def call(self, tool: str, args: Optional[dict[str, Any]] = None, *, timeout_s: Optional[float] = None) -> BrowseOutput:
         args = dict(args or {})
@@ -235,5 +238,37 @@ class BrowseBridge:
             return {}
         return out.value if isinstance(out.value, dict) else {}
 
-    def connected(self) -> bool:
-        return bool(self.status().get("connected"))
+    def relay_down(self, status: dict[str, Any]) -> bool:
+        """Status of a stopped relay: no ``connected`` key, ``relay.running`` false.
+
+        Browse starts its relay lazily (on the first tool call), so ``status``
+        alone never brings it up.
+        """
+        relay = status.get("relay")
+        return "connected" not in status and isinstance(relay, dict) and relay.get("running") is False
+
+    def wake(self) -> None:
+        """Start the relay with a read-only call (``tabs list``)."""
+        try:
+            self.call("tabs", {"action": "list"}, timeout_s=15.0)
+        except BrowseError as exc:
+            logger.debug("browse wake: %s", exc)
+
+    def connected(self, wait_s: float = 10.0) -> bool:
+        """Browse is connected to a browser; wakes a stopped relay first.
+
+        After the relay starts, the paired extension needs a few seconds to
+        reconnect, so poll ``status`` for up to ``wait_s``.
+        """
+        status = self.status()
+        if not self.relay_down(status):
+            return bool(status.get("connected"))
+        self.wake()
+        deadline = self.mono() + wait_s
+        while True:
+            status = self.status()
+            if status.get("connected"):
+                return True
+            if self.mono() >= deadline:
+                return False
+            self.sleep(1.0)
