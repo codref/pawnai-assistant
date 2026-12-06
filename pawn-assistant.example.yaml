@@ -224,6 +224,18 @@ commands:
     volume: 70        # mpv volume 0–100
     duck_volume: 12   # while PAWN listens / thinks / speaks
     duck_ramp_ms: 300
+  media:
+    # Library playback from pawn-server (narrated articles, collections,
+    # uploaded music): "riproduci la collezione jazz", "play my latest article",
+    # "pausa", "prossimo". Needs mpv and `pawn-assistant device register`.
+    volume: 70
+    duck_volume: 12
+    duck_ramp_ms: 300
+    # How often the play position goes back to the server (resume later).
+    progress_interval_s: 15
+    # A bare "riprendi" with nothing loaded resumes the last item; when there
+    # is none: listen (narrated articles), music or unread.
+    default_target: listen
   pawn:
     # pawn-server (pawnai) base URL and its api.token (Bearer). Talks to
     # POST /v1/pawn/voice; "parliamo" starts a conversation.

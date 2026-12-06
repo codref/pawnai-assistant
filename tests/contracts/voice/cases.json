@@ -82,5 +82,75 @@
   "session": {
     "file": "session.json",
     "_comment": "POST /v1/pawn/voice/session response. Clients keep `conversation` until idle rollover or `new: true`."
+  },
+  "media_stream": {
+    "file": "media_stream.sse",
+    "commands": [
+      {
+        "id": "m1",
+        "tool": "media_play",
+        "args": {
+          "mode": "replace",
+          "queue": [
+            {
+              "item_id": "a1b2c3d4e5f6",
+              "title": "So What",
+              "kind": "audio",
+              "collection": "Kind of Blue",
+              "artist": "Miles Davis",
+              "seconds": 562.0,
+              "url": "/v1/media/a1b2c3d4e5f6?exp=1796000000&sig=0f3c"
+            },
+            {
+              "item_id": "b2c3d4e5f6a1",
+              "title": "Freddie Freeloader",
+              "kind": "audio",
+              "collection": "Kind of Blue",
+              "artist": "Miles Davis",
+              "seconds": 589.0,
+              "url": "/v1/media/b2c3d4e5f6a1?exp=1796000000&sig=9a1e"
+            }
+          ],
+          "say": "Riproduco Kind of Blue: 2 brani, 19 minuti."
+        }
+      },
+      {
+        "id": "m2",
+        "tool": "media_play",
+        "args": {
+          "mode": "append",
+          "queue": [
+            {
+              "item_id": "c3d4e5f6a1b2",
+              "title": "PQC now",
+              "kind": "article",
+              "seconds": 214.0,
+              "start_s": 61.5,
+              "url": "/v1/media/c3d4e5f6a1b2?exp=1796000000&sig=77d2"
+            }
+          ],
+          "say": "Narrazione pronta: PQC now."
+        }
+      },
+      {
+        "id": "m3",
+        "tool": "media_control",
+        "args": {
+          "op": "pause"
+        }
+      },
+      {
+        "id": "m4",
+        "tool": "media_control",
+        "args": {
+          "op": "seek",
+          "seconds": "+30"
+        }
+      }
+    ]
+  },
+  "media_resolve": {
+    "file": "media_resolve.json",
+    "_comment": "POST /v1/devices/{id}/media/resolve response; queue urls are server-relative, the client joins them to its server URL."
   }
 }

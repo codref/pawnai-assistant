@@ -318,6 +318,7 @@ class RadioCommand(Command):
             self._station = station
             self._urls = list(urls[1:])
             self._now_playing = station.now_playing
+        self._yield_media()
         self.player.play(urls[0], volume=self._target_volume())
         self.mark_active()
         self.state_set("last", station.as_dict())
@@ -345,6 +346,13 @@ class RadioCommand(Command):
         threading.Thread(
             target=self._describe, args=(station.guide_id,), name="pawn-radio-describe", daemon=True
         ).start()
+
+    def _yield_media(self) -> None:
+        """The radio and library playback don't play over each other."""
+        reg = self.ctx.registry if self.ctx else None
+        media = reg.get("media") if reg is not None else None
+        if media is not None and media.is_active() and self.ctx is not None:
+            media.on_cancel(self.ctx)
 
     def _describe(self, guide_id: str) -> None:
         try:

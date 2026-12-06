@@ -1,0 +1,30 @@
+# Library playback (docs/LIBRARY.md#voice-playback): utterances the fast path
+# must route without the LLM. Same format as shared.fixtures. Kept apart from
+# shared.fixtures until the Android client has a media skill; the Linux
+# assistant routes all of them.
+#
+# Canonical copy: pawnai (parakeet) contracts/utterances/.
+
+it | riproduci la collezione jazz | media.play
+it | fammi ascoltare l'ultimo articolo | media.play
+it | metti la mia musica | media.play
+it | ascolta la coda di ascolto | media.play
+en | play the collection jazz | media.play
+en | play my latest article | media.play
+en | play my music | media.play
+it | metti in pausa | media.pause
+en | pause | media.pause
+it | riprendi la riproduzione | media.resume
+en | resume playback | media.resume
+it | prossimo brano | media.next
+en | next track | media.next
+it | brano precedente | media.prev
+en | previous track | media.prev
+it | ferma la riproduzione | media.stop
+en | stop playback | media.stop
+it | cosa sta suonando | media.now
+en | what's playing | media.now
+# Radio keeps stations and plain "music"; "my music" is the library.
+it | metti radio deejay | radio.play
+en | play radio paradise | radio.play
+it | metti la musica | radio.play

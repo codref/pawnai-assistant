@@ -9,6 +9,8 @@ YAML ``commands.device`` block names an identity), this plugin:
   posted back so the agent's tool call returns;
 * reports presence: ``active`` on each wake/turn, ``idle`` after
   ``idle_after_s``, ``away`` on shutdown, plus a heartbeat;
+* hands ``media_play`` / ``media_control`` (library playback) to the
+  ``media`` plugin, advertised while it is on and mpv is installed;
 * hands ``browse_read`` / ``browse_act`` / ``browse_run`` to the ``browse``
   plugin ("Lend my browser to Pawn") and advertises those tools only while
   that plugin is on and Browse is connected (re-checked every
@@ -36,6 +38,7 @@ SPEAK_INTENT = "device.speak"
 NOTIFY_INTENT = "device.notify"
 _WAKE_STATES = {"AWAKE", "LISTEN", "THINK", "SPEAK"}
 BROWSE_TOOLS = ("browse_read", "browse_act", "browse_run")
+MEDIA_TOOLS = ("media_play", "media_control")
 RESULT_MAX_BYTES = 200_000
 
 
@@ -156,10 +159,23 @@ class DeviceCommand(Command):
             return None
         return reg.get("browse")
 
+    def media(self) -> Any:
+        """The ``media`` plugin when it is on, else None."""
+        reg = self.ctx.registry if self.ctx else None
+        if reg is None or not reg.is_enabled("media"):
+            return None
+        return reg.get("media")
+
     def capabilities(self) -> list[str]:
-        from pawn_assistant.server_api import BROWSE_CAPABILITIES, DESKTOP_CAPABILITIES
+        from pawn_assistant.server_api import BROWSE_CAPABILITIES, DESKTOP_CAPABILITIES, MEDIA_CAPABILITIES
 
         caps = list(DESKTOP_CAPABILITIES)
+        media = self.media()
+        try:
+            if media is not None and media.available():
+                caps += list(MEDIA_CAPABILITIES)
+        except Exception:  # noqa: BLE001
+            logger.exception("device: media availability check failed")
         browse = self.browse()
         try:
             if browse is not None and browse.available():
@@ -282,6 +298,11 @@ class DeviceCommand(Command):
                 return "denied", {"op": op, "code": "user_denied"}, "the user has not lent this browser to Pawn"
             fetch = self.client.recipe if self.client is not None and hasattr(self.client, "recipe") else None
             return browse.handle(tool, args, fetch_recipe=fetch)
+        if tool in MEDIA_TOOLS:
+            media = self.media()
+            if media is None:
+                return "error", {}, "the media module is off"
+            return media.handle(tool, args)
         if tool == "speak":
             text = str(args.get("text") or "").strip()
             if not text:

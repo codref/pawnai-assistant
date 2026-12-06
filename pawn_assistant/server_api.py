@@ -169,6 +169,8 @@ def register_device(server_url: str, shared_token: str, name: str) -> DeviceIden
 
 #: Live tools the Linux assistant runs (see the device plugin).
 DESKTOP_CAPABILITIES = ("speak", "notify", "timer_set")
+#: Added while the media module is on and mpv is installed (library playback).
+MEDIA_CAPABILITIES = ("media_play", "media_control")
 #: Added while "Lend my browser to Pawn" is on and Browse is connected.
 BROWSE_CAPABILITIES = ("browse_read", "browse_act", "browse_run")
 
@@ -228,6 +230,28 @@ class DeviceClient:
                 return False
             raise
         return True
+
+    # -- library playback (pawnai docs/LIBRARY.md#voice-playback) -------------
+
+    def media_resolve(self, target: dict[str, Any], *, lang: str = "it", narrate: bool = True) -> dict[str, Any]:
+        """What to play: ``{say, queue, pending, items, what}`` (no model call)."""
+        return self._call(
+            "POST", f"{self.base}/media/resolve", {"target": target, "lang": lang, "narrate": narrate}
+        )
+
+    def media_progress(
+        self, item_id: str, position_s: float, state: str, *, seconds: Optional[float] = None, title: str = ""
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"item_id": item_id, "position_s": max(0.0, float(position_s)), "state": state}
+        if seconds:
+            body["seconds"] = float(seconds)
+        if title:
+            body["title"] = title[:300]
+        return self._call("POST", f"{self.base}/media/progress", body)
+
+    def media_url(self, url: str) -> str:
+        """Server-relative ``/v1/media/…`` links → absolute on this server."""
+        return f"{self.ident.server_url}{url}" if url.startswith("/") else url
 
     def recipe(self, slug: str) -> dict[str, Any]:
         """A stored browse recipe for ``browse_run`` (``{slug, name, sha256, start_url, ...}``)."""

@@ -200,6 +200,13 @@ SCHEMA = Schema(
             F("duck_volume", "int", 12, "Volume while PAWN listens, thinks or speaks.", min=0, max=100),
             F("duck_ramp_ms", "int", 300, "Ducking fade.", min=0, max=3000, step=50, unit="ms"),
         )),
+        Section("commands.media", "Library playback", group="Commands", help="Plays Pawn library audio (narrated articles, collections, uploaded music) with mpv. Needs the device link.", fields=(
+            F("volume", "int", 70, "mpv volume.", min=0, max=100),
+            F("duck_volume", "int", 12, "Volume while PAWN listens, thinks or speaks.", min=0, max=100),
+            F("duck_ramp_ms", "int", 300, "Ducking fade.", min=0, max=3000, step=50, unit="ms"),
+            F("progress_interval_s", "int", 15, "How often the play position is saved on the server.", min=5, max=300, unit="s"),
+            F("default_target", "str", "listen", "\"Riprendi\" with nothing loaded and nothing to resume: listen, music or unread."),
+        )),
         Section("commands.pawn", "Pawn agent", group="Commands", help="\"Parliamo\" starts a conversation with the pawn agent on pawn-server.", fields=(
             F("server_url", "str", "", "pawn-server base URL."),
             F("token", "secret", "", "pawn-server api.token (Bearer)."),

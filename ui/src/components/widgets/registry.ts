@@ -8,6 +8,7 @@ export const nativeWidgets: Record<string, Component> = {
   text: TextWidget,
   countdown: defineAsyncComponent(() => import("./CountdownWidget.vue")),
   radio: defineAsyncComponent(() => import("./RadioWidget.vue")),
+  media: defineAsyncComponent(() => import("./MediaWidget.vue")),
   "pawn-chat": defineAsyncComponent(() => import("./PawnChatWidget.vue")),
   keypad: defineAsyncComponent(() => import("./KeypadWidget.vue")),
   recorder: defineAsyncComponent(() => import("./RecorderWidget.vue")),

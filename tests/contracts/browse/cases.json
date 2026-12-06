@@ -32,7 +32,7 @@
         ],
         "text": true
       },
-      "browse": "navigate {url, readOnly: true, allowedOrigins, group: 'pawn', waitUntil: 'load'} then execute page text",
+      "browse": "navigate {url, readOnly: true, allowedOrigins, group: 'pawn', waitUntil: 'load'} then execute page text (title, url, innerText, links)",
       "result": {
         "op": "open",
         "tab": "474331441",
@@ -41,8 +41,15 @@
         "status": 200,
         "text": "This domain is for use in documentation examples…",
         "chars": 917,
-        "truncated": false
-      }
+        "truncated": false,
+        "links": [
+          [
+            "Learn more",
+            "https://iana.org/domains/example"
+          ]
+        ]
+      },
+      "result_notes": "links is optional: up to 120 [text, absolute http(s) URL] pairs in page order, deduplicated, no same-page anchors. Pass numeric tab ids to Browse as integers (Browse reads a string as a chosen slug id)."
     },
     {
       "tool": "browse_read",

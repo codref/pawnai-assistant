@@ -58,7 +58,18 @@ pawn-assistant ask --no-speak "metti radio 105"       # plays until Ctrl+C
 pawn-assistant say "Sono le 14 e 35."
 ```
 
-Commands are **plugins** (`pawn_assistant/commands/builtin/`: core, clock, timer, radio, pawn, recorder — or any installed package with a `pawn_assistant.commands` entry point). Toggle them live from the HUD (**MODULES** button or `M`); toggles persist in `~/.local/state/pawn-assistant/commands.json`, defaults come from `commands.disabled` in the YAML. Writing a command: [`draft/02-commands.md`](draft/02-commands.md).
+Commands are **plugins** (`pawn_assistant/commands/builtin/`: core, clock, timer, radio, media, pawn, recorder — or any installed package with a `pawn_assistant.commands` entry point). Toggle them live from the HUD (**MODULES** button or `M`); toggles persist in `~/.local/state/pawn-assistant/commands.json`, defaults come from `commands.disabled` in the YAML. Writing a command: [`draft/02-commands.md`](draft/02-commands.md).
+
+### Library playback
+
+The `media` plugin plays your Pawn library through `mpv`: narrated articles, collections and the music or podcasts you uploaded. It needs `pawn-assistant device register`.
+
+- **Direct commands** use the fast path, with no model call: “riproduci la collezione jazz”, “play my latest article”, “metti la mia musica”, “ascolta la coda di ascolto”. Then “pausa”, “riprendi”, “prossimo”, “precedente”, “avanti di trenta secondi”, “ferma la riproduzione” and “cosa sta suonando”.
+- **Vaguer requests** (“qualcosa sull'intelligenza artificiale”) go to the Pawn conversation. It offers a few options and sends `media_play` back over the device link.
+- **Resume**: positions are saved on the server, so a later “riprendi” resumes where you stopped.
+- **Narrating first**: articles with no narration yet are narrated by the server and start when ready.
+- **Radio**: plain “metti la musica” still means the radio. The radio and library playback stop each other.
+- **Config**: under `commands.media`. Protocol: pawnai `docs/LIBRARY.md#voice-playback`.
 
 ### Web radio
 

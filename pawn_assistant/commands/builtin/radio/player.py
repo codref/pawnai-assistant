@@ -48,13 +48,15 @@ class MpvPlayer:
         on_meta: Optional[MetaCallback] = None,
         on_exit: Optional[ExitCallback] = None,
         binary: str = "mpv",
+        sock_tag: str = "mpv",
     ) -> None:
         self.binary = binary
         self.on_meta = on_meta or (lambda _t: None)
         self.on_exit = on_exit or (lambda _r: None)
         self._proc: Optional[subprocess.Popen] = None
         self._sock: Optional[socket.socket] = None
-        self._sock_path = _socket_dir() / f"pawn-mpv-{os.getpid()}.sock"
+        # One socket per player kind: radio and media may live side by side.
+        self._sock_path = _socket_dir() / f"pawn-{sock_tag}-{os.getpid()}.sock"
         self._send_lock = threading.Lock()
         self._lock = threading.Lock()
         self._gen = 0  # bumps on every start/stop: stale threads bail out
@@ -78,7 +80,8 @@ class MpvPlayer:
 
     # ------------------------------------------------------------------ control
 
-    def play(self, url: str, *, volume: float) -> None:
+    def play(self, url: Optional[str], *, volume: float) -> None:
+        """Start mpv on ``url``; ``None`` starts it idle (files come over IPC)."""
         self.stop()
         with self._lock:
             self._gen += 1
@@ -92,16 +95,16 @@ class MpvPlayer:
                 self.binary,
                 "--no-video",
                 "--no-terminal",
-                "--idle=no",
+                "--idle=no" if url is not None else "--idle=yes",
                 "--force-window=no",
                 "--audio-display=no",
                 "--cache=yes",
                 f"--volume={int(volume)}",
                 f"--input-ipc-server={self._sock_path}",
                 *routing.mpv_audio_args(),  # echo-cancel sink when AEC is on
-                url,
+                *([url] if url is not None else []),
             ]
-            logger.info("radio: mpv %s", url)
+            logger.info("%s: mpv %s", self.__class__.__name__, url or "(idle)")
             self._proc = subprocess.Popen(
                 cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
@@ -192,6 +195,10 @@ class MpvPlayer:
             self._sock = sock
         self._send({"command": ["observe_property", 1, "metadata"]})
         self._apply_volume(self._volume)  # a duck may have happened before connect
+        try:
+            self._on_connected()
+        except Exception:  # noqa: BLE001
+            logger.exception("mpv connect hook failed")
         buf = b""
         while gen == self._gen:
             try:
@@ -214,6 +221,17 @@ class MpvPlayer:
                             self.on_meta(title)
                         except Exception:  # noqa: BLE001
                             logger.exception("radio meta callback failed")
+                try:
+                    self._on_message(msg)
+                except Exception:  # noqa: BLE001
+                    logger.exception("mpv message hook failed")
+
+    # Subclass hooks (the media player keeps a queue over IPC).
+    def _on_connected(self) -> None:
+        """The IPC socket is up: commands sent from now on reach mpv."""
+
+    def _on_message(self, msg: dict[str, Any]) -> None:
+        """Every JSON message (events, property changes) from mpv."""
 
     def _watch(self, gen: int) -> None:
         proc = self._proc
