@@ -251,11 +251,14 @@ def _guess_prompt_lang(prompt: str) -> str | None:
 
 # ---------------------------------------------------------------- text guess
 
-# Short, frequent function words: enough to tell the allowed languages apart
-# on a transcript when the ASR backend did not say which language it heard.
+# Short, frequent function words and command verbs: enough to tell the allowed
+# languages apart on a transcript when the ASR backend did not say which
+# language it heard (Parakeet never does).
 _STOPWORDS: dict[str, frozenset[str]] = {
-    "it": frozenset(["il", "lo", "la", "gli", "le", "di", "che", "è", "e", "un", "una", "per", "non", "mi", "ci", "sono", "ho", "hai", "del", "della", "al", "alla", "con", "come", "cosa", "quanto", "dimmi", "metti", "accendi", "spegni", "ore", "oggi"]),
-    "en": frozenset(["the", "a", "an", "is", "are", "what", "how", "to", "of", "and", "in", "on", "for", "you", "it", "me", "my", "please", "set", "turn", "time", "today", "i", "do", "can"]),
+    "it": frozenset(["il", "lo", "la", "gli", "le", "di", "che", "è", "e", "un", "una", "per", "non", "mi", "ci", "sono", "ho", "hai", "del", "della", "al", "alla", "con", "come", "cosa", "quanto", "dimmi", "metti", "accendi", "spegni", "ore", "oggi",
+                     "dalla", "dal", "nella", "nel", "sul", "sulla", "dei", "delle", "quello", "quella", "questo", "questa", "qualcosa", "quale", "quali", "dove", "perché", "anche", "più", "fammi", "riproduci", "ascolta", "ascoltiamo", "apri", "chiudi", "imposta", "annulla", "ferma", "raccontami", "vorrei", "voglio", "facciamo", "parliamo", "abbiamo", "posso", "puoi"]),
+    "en": frozenset(["the", "a", "an", "is", "are", "what", "how", "to", "of", "and", "in", "on", "for", "you", "it", "me", "my", "please", "set", "turn", "time", "today", "i", "do", "can",
+                     "from", "with", "this", "that", "some", "which", "where", "there", "tell", "play", "open", "close", "cancel", "want", "would", "like", "we", "have"]),
     "fr": frozenset(["le", "la", "les", "de", "des", "du", "et", "est", "un", "une", "que", "qui", "pour", "pas", "je", "tu", "il", "vous", "me", "mets", "quelle", "quel", "heure", "aujourd", "hui", "c"]),
     "de": frozenset(["der", "die", "das", "und", "ist", "ein", "eine", "nicht", "ich", "du", "wie", "spät", "was", "mir", "bitte", "auf", "zu", "den", "mit", "heute", "es"]),
     "es": frozenset(["el", "la", "los", "las", "de", "que", "y", "es", "un", "una", "por", "para", "no", "me", "qué", "cuánto", "hora", "hoy", "pon", "dime", "está"]),
@@ -270,10 +273,18 @@ def guess_from_text(text: str, allowed: Iterable[str]) -> tuple[str | None, floa
     if not words:
         return None, 0.0
     scores = {}
-    for code in allowed:
-        vocab = _STOPWORDS.get(code)
-        if vocab:
-            scores[code] = sum(1 for w in words if w in vocab)
+    known = {code: _STOPWORDS[code] for code in allowed if _STOPWORDS.get(code)}
+    unique = set(words)
+    for code, vocab in known.items():
+        scores[code] = sum(1 for w in unique if w in vocab)
+    # A command that quotes a title in another language ("riproduci stress
+    # fracture from the library") is framed by its first known word: it counts
+    # three times, so the quoted words alone do not flip the reply language.
+    first = next((w for w in words if any(w in v for v in known.values())), None)
+    if first is not None:
+        for code, vocab in known.items():
+            if first in vocab:
+                scores[code] += 2
     if not scores:
         return None, 0.0
     total = sum(scores.values())

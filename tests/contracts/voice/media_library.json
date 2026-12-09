@@ -1,0 +1,85 @@
+{
+  "library": {
+    "collections": [
+      {
+        "name": "Kind of Blue",
+        "color": "#3de7ff",
+        "count": 3,
+        "seconds": 1151.0
+      },
+      {
+        "name": "Security papers",
+        "color": "",
+        "count": 2,
+        "seconds": 840.0
+      }
+    ],
+    "shelves": {
+      "listen": {
+        "count": 12,
+        "seconds": 5400.0
+      },
+      "music": {
+        "count": 41,
+        "seconds": 9620.5
+      }
+    },
+    "resume": [
+      {
+        "item_id": "c3d4e5f6a1b2",
+        "title": "Post-quantum TLS, explained",
+        "kind": "article",
+        "url": "/v1/media/c3d4e5f6a1b2?exp=1796000000&sig=77ab",
+        "collection": "Security papers",
+        "seconds": 840.0,
+        "start_s": 312.4,
+        "ready": true,
+        "position_s": 312.4,
+        "played_at": "2026-12-06T21:14:02Z",
+        "saved_at": "2026-12-01T08:30:00Z"
+      }
+    ]
+  },
+  "items": {
+    "items": [
+      {
+        "item_id": "a1b2c3d4e5f6",
+        "title": "So What",
+        "kind": "audio",
+        "url": "/v1/media/a1b2c3d4e5f6?exp=1796000000&sig=0f3c",
+        "collection": "Kind of Blue",
+        "artist": "Miles Davis",
+        "seconds": 562.0,
+        "ready": true,
+        "position_s": 0.0,
+        "played_at": "",
+        "saved_at": "2026-11-20T10:00:00Z"
+      },
+      {
+        "item_id": "b2c3d4e5f6a1",
+        "title": "Freddie Freeloader",
+        "kind": "audio",
+        "url": "/v1/media/b2c3d4e5f6a1?exp=1796000000&sig=9a1e",
+        "collection": "Kind of Blue",
+        "artist": "Miles Davis",
+        "seconds": 589.0,
+        "ready": true,
+        "position_s": 0.0,
+        "played_at": "",
+        "saved_at": "2026-11-20T10:00:00Z"
+      },
+      {
+        "item_id": "d4e5f6a1b2c3",
+        "title": "Hybrid key exchange",
+        "kind": "article",
+        "collection": "Kind of Blue",
+        "narration_status": "",
+        "ready": false,
+        "position_s": 0.0,
+        "played_at": "",
+        "saved_at": "2026-12-02T18:45:00Z"
+      }
+    ],
+    "total": 3
+  }
+}

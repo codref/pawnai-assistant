@@ -67,9 +67,18 @@ _HALLUCINATIONS = frozenset(
 _HALLUCINATIONS_UNLESS_EN = frozenset({"thank you", "thanks"})
 
 
+# Two or more single capital letters in a row: "B B C" (Parakeet spells acronyms out).
+_SPELLED_RE = re.compile(r"\b[A-Z](?:[ .]+[A-Z]\b)+\.?")
+
+
+def join_spelled(text: str) -> str:
+    """``"Radio B B C Due"`` → ``"Radio BBC Due"``; ``"N.S.A."`` → ``"NSA"``."""
+    return _SPELLED_RE.sub(lambda m: re.sub(r"[ .]", "", m.group(0)), text)
+
+
 def clean_transcript(text: str, initial_prompt: str = "", language: Optional[str] = None) -> str:
     """Drop Whisper prompt echoes and stock hallucinations (local or remote decode)."""
-    text = (text or "").strip()
+    text = join_spelled((text or "").strip())
     # On silence/noise Whisper may parrot the prompt back.
     if initial_prompt and _is_prompt_echo(text, initial_prompt):
         return ""

@@ -79,6 +79,17 @@ def test_aliases_and_text_guess() -> None:
     assert guess_from_text("what time is it", ("it", "en"))[0] == "en"
     assert guess_from_text("che ore sono", ("it", "en"))[0] == "it"
     assert guess_from_text("ok", ("it", "en")) == (None, 0.0)
+    # Parakeet keeps quoted English titles: the Italian command still frames the turn.
+    assert guess_from_text("Riproduci stress fracture from the from the library.", ("it", "en"))[0] == "it"
+    assert guess_from_text("Play some jazz from the library", ("it", "en"))[0] == "en"
+
+
+def test_clean_transcript_joins_spelled_acronyms() -> None:
+    from pawn_assistant.pipeline.asr import clean_transcript
+
+    assert clean_transcript("Riproduce B B C Radio Due.") == "Riproduce BBC Radio Due."
+    assert clean_transcript("Ascoltiamo quello dell'N.S.A.") == "Ascoltiamo quello dell'NSA"
+    assert clean_transcript("E poi A") == "E poi A"
 
 
 # ------------------------------------------------------------------- tracker

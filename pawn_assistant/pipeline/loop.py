@@ -36,7 +36,11 @@ from pawn_assistant.audio.gain import InputGain
 from pawn_assistant.audio.debug_dump import DebugAudioDump
 from pawn_assistant.config import Settings
 from pawn_assistant.lang import LanguageTracker, guess_from_text
-from pawn_assistant.pipeline.streaming_asr import StreamingSettings, ZipformerASR
+from pawn_assistant.pipeline.streaming_asr import (
+    StreamingSettings,
+    ZipformerASR,
+    resolve_model_files,
+)
 from pawn_assistant.pipeline.vad import SileroVAD
 from pawn_assistant.pipeline.wake import WakeDetector
 from pawn_assistant.wake_train.harvest import WakeHarvester, resolve_harvest_root
@@ -156,10 +160,18 @@ class WakeLoop:
         # Point 5 — streaming Zipformer (Whisper stays the fallback).
         self.stream_asr: Optional[ZipformerASR] = None
         if str(settings.asr_engine).lower() == "zipformer":
-            self.stream_asr = ZipformerASR(
-                StreamingSettings.from_mapping(settings.asr_streaming),
-                sample_rate=settings.sample_rate,
-            )
+            stream_cfg = StreamingSettings.from_mapping(settings.asr_streaming)
+            try:
+                resolve_model_files(stream_cfg)
+            except FileNotFoundError as exc:
+                # Say it once here instead of a traceback on every wake.
+                logger.warning(
+                    "asr.engine is zipformer but %s; using Whisper "
+                    "(set asr.streaming.model_dir, or asr.engine: whisper)",
+                    exc,
+                )
+            else:
+                self.stream_asr = ZipformerASR(stream_cfg, sample_rate=settings.sample_rate)
         self._streaming = False  # a stream is live for the current utterance
         self._stream_skip = 0  # frames still to drop (beep leakage) before feeding
         # Point 2 — command plugins + spoken replies.

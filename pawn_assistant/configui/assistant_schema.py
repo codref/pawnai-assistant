@@ -165,7 +165,7 @@ SCHEMA = Schema(
             F("asr", "list", ["remote", "local"], "Command transcription order (Zipformer streaming stays local).", options=("remote", "local")),
             F("models.intent", "str", "", "pawn-server model for intents — pick something small and fast (e.g. a light Gemma). Empty = server default.", widget="model-catalog"),
             F("models.phrase", "str", "", "pawn-server model for reply phrasing. Empty = same as intents.", widget="model-catalog"),
-            F("models.asr", "enum", "", "Whisper size on the server's edge engine. Empty = server default.", options=("", "tiny", "base", "small", "medium"), advanced=True),
+            F("models.asr", "enum", "", "Server ASR for commands: a Whisper size, or parakeet (best for mixed Italian/English). Empty = server default.", options=("", "tiny", "base", "small", "medium", "parakeet"), advanced=True),
             F("remote_voice", "str", "", "Kokoro voice id. Empty = server default.", advanced=True),
             F("server_url", "str", "", "Empty = the pawn plugin's server URL.", advanced=True),
             F("token", "secret", "", "Empty = the pawn plugin's token.", advanced=True),

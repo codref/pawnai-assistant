@@ -134,7 +134,8 @@ backends:
   models:                   # `pawn-assistant backends models` lists the ids
     intent: ""              # e.g. ollama@gemma3:1b — small and fast; "" = server default
     phrase: ""              # "" = same as intent
-    asr: ""                 # whisper size on the server: tiny|base|small|medium
+    asr: ""                 # tiny|base|small|medium (Whisper) | parakeet: no forced language,
+                            # so mixed it/en commands stay as spoken; needs a recent pawn-server
   remote_voice: ""          # Kokoro voice id; "" = server default
   # server_url:             # unset = commands.pawn.server_url
   # token:                  # unset = commands.pawn.token
