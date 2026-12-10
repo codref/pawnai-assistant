@@ -15,10 +15,24 @@ class FakeSession:
         self.session_label = None
         self.is_recording = False
         self.started_with: list[tuple] = []
+        self.new_session: list[bool] = []
+        self.elapsed = 0.0
+        self.last_value = ""
 
-    def start(self):
+    def start(self, new_session=False):
         self.started_with.append((self.session_label, self.sink, self.device_id))
+        self.new_session.append(new_session)
+        self.last_value = self.session_label or f"auto-{len(self.started_with)}"
+        if new_session:
+            self.elapsed = 0.0
+        self.elapsed += 30.0
         self.is_recording = True
+
+    def elapsed_sec(self):
+        return self.elapsed
+
+    def session_value(self):
+        return self.last_value
 
     def stop(self):
         self.is_recording = False
@@ -44,6 +58,21 @@ def test_label_does_not_stick_between_takes(tmp_path):
     assert _take(svc, session, {})[0] is None  # auto-generated name again
     assert _take(svc, session, {"session_label": None})[0] is None
     assert _take(svc, session, {"session_label": "  standup "})[0] == "standup"  # attach to the past one
+
+
+def test_new_recording_restarts_the_clock_unless_label_is_reused(tmp_path):
+    session, svc = _svc(tmp_path)
+    _take(svc, session, {})
+    _take(svc, session, {})
+    assert session.new_session == [True, True]
+    assert session.elapsed == 30.0
+    _take(svc, session, {"session_label": "Standup"})
+    _take(svc, session, {"session_label": "Standup"})
+    assert session.new_session[-2:] == [True, False]
+    assert session.elapsed == 60.0
+    _take(svc, session, {"session_label": "Retro"})
+    assert session.new_session[-1] is True
+    assert session.elapsed == 30.0
 
 
 def test_source_falls_back_to_configured_default(tmp_path):

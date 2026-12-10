@@ -375,6 +375,9 @@ class RecordingSession:
         self._info: Optional[dict] = None
         self._session_id = ""
         self._chunks: dict = {}
+        # Bumped by each new session so late chunk callbacks from the previous
+        # recording's backend (a final upload still running) are ignored.
+        self._generation = 0
         self._state_lock = threading.Lock()
         self._running = threading.Event()
         self._take_started: Optional[float] = None
@@ -508,16 +511,23 @@ class RecordingSession:
             raise box["exc"]
         return box.get("result")
 
-    def start(self) -> dict:
-        """Open the audio backend and begin a new take. No-op if already recording."""
-        return self._on_audio_thread(self._start_impl)
+    def start(self, new_session: bool = False) -> dict:
+        """Open the audio backend and begin a new take. No-op if already recording.
 
-    def _start_impl(self) -> dict:
+        ``new_session`` starts from a clean slate (elapsed counter, notes,
+        screenshots, chunk list); otherwise the take resumes the running
+        session (pause/resume) and keeps them.
+        """
+        return self._on_audio_thread(lambda: self._start_impl(new_session))
+
+    def _start_impl(self, new_session: bool = False) -> dict:
         if self._running.is_set():
             return dict(self._info or {})
+        if new_session:
+            self._reset_for_new_session()
 
-        # Keep notes and earlier chunks. Android does the same: a new file
-        # stem, and the chunk index continues so the name does not collide.
+        # Resuming keeps notes and earlier chunks. Android does the same: a new
+        # file stem, and the chunk index continues so the name does not collide.
         self._last_error = None
         bucket = self._uploader.bucket if self._uploader is not None else ""
         self._pipeline = ChunkPipeline(
@@ -544,6 +554,18 @@ class RecordingSession:
         self._start_shot_timer()
         self._notify()
         return dict(self._info)
+
+    def _reset_for_new_session(self) -> None:
+        # A fresh tracker, not a cleared one: the previous pipeline still holds
+        # the old tracker for its end-of-session publish.
+        self._attachments = AttachmentTracker()
+        with self._state_lock:
+            self._generation += 1
+            self._chunks = {}
+            self._chunk_count = 0
+        self._recorded_sec = 0.0
+        self._shot_index = 0
+        self._take_first_chunk = 1
 
     def stop(self) -> None:
         """Flush, publish the closing jobs, and return to idle."""
@@ -702,7 +724,7 @@ class RecordingSession:
                 recording_logger=self.recording_logger,
                 uploader=self._uploader,
                 pipeline=self._pipeline,
-                on_chunk=self._on_chunk,
+                on_chunk=self._chunk_callback(),
                 initial_chunk_index=self._chunk_count,
             )
         return MicrophoneStream(
@@ -724,9 +746,18 @@ class RecordingSession:
             queue_job_config=self.queue_job_config,
             uploader=self._uploader,
             pipeline=self._pipeline,
-            on_chunk=self._on_chunk,
+            on_chunk=self._chunk_callback(),
             initial_chunk_index=self._chunk_count,
         )
+
+    def _chunk_callback(self) -> Callable[[dict], None]:
+        generation = self._generation
+
+        def callback(info: dict) -> None:
+            if generation == self._generation:
+                self._on_chunk(info)
+
+        return callback
 
     def _on_chunk(self, info: dict) -> None:
         index = int(info["index"])

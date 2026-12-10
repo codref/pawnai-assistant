@@ -228,6 +228,9 @@ def test_session_offset_is_cumulative_and_restart_keeps_notes(tmp_path):
         def get_current_db_level(self):
             return 0.0
 
+        def stop_recording(self):
+            pass
+
     seen = {}
 
     def _open():
@@ -249,6 +252,24 @@ def test_session_offset_is_cumulative_and_restart_keeps_notes(tmp_path):
     parsed = datetime.datetime.fromisoformat(fresh.at)
     delta = (parsed - live._chunk_wall_start).total_seconds()
     assert abs(delta - fresh.offset_sec) < 1.5
+
+    live._pipeline = None
+    live._stop_impl()
+    assert live.elapsed_sec() >= 48
+    old_tracker = live._attachments
+    stale_callback = live._chunk_callback()
+    live._start_impl(new_session=True)
+    assert live.elapsed_sec() < 1
+    snap = live.snapshot()
+    assert snap["notes"] == [] and snap["chunks"] == []
+    assert snap["take_first_chunk"] == 1
+    # The previous pipeline still owns its notes for the end-of-session publish.
+    assert [note.text for note in old_tracker.snapshot()[0]] == ["keep", "later"]
+    # A late upload update from the previous recording does not leak in.
+    stale_callback({"index": 2, "file_path": "old_02.flac", "status": "uploaded"})
+    assert live.snapshot()["chunks"] == []
+    live._chunk_callback()({"index": 1, "file_path": "new_01.flac", "status": "saving"})
+    assert [c["file_path"] for c in live.snapshot()["chunks"]] == ["new_01.flac"]
 
 
 def test_force_flush_emits_partial_buffer_once(tmp_path):

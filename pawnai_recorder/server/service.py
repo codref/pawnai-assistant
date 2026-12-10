@@ -153,10 +153,15 @@ class RecorderService:
         with self._lock:
             if self.session.is_recording:
                 raise ApiError(409, "already recording")
+            previous = self.session.session_value() if self.session.elapsed_sec() else None
             self._apply_start_options(body)
+            # A new recording restarts the clock; reusing the last take's label
+            # continues that session, so its total keeps counting.
+            label = self.session.session_label
+            new_session = label is None or label != previous
             self._ensure_combined()
             try:
-                self.session.start()
+                self.session.start(new_session=new_session)
             except Exception as exc:
                 raise ApiError(500, str(exc)) from exc
         return self.session.snapshot()
