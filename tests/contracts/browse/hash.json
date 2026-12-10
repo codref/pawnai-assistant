@@ -24,5 +24,34 @@
     ],
     "read_only": true,
     "sha256": "52f8caa9380549a895e87666346e77667f9e14dc58aecb3ee7747e20e36a0e77"
+  },
+  "workflow_rule": "workflows (kind workflow|page_agent) hash the same json.dumps(sort_keys=True) payload plus 'kind', 'params', 'slots' and 'run' exactly as the recipe endpoint returns them",
+  "workflow_vector": {
+    "script": "",
+    "start_url": "https://m365.cloud.microsoft/chat",
+    "origins": [
+      "m365.cloud.microsoft"
+    ],
+    "read_only": false,
+    "kind": "page_agent",
+    "params": [],
+    "slots": {
+      "input": {
+        "selector": "div[role=\"textbox\"]",
+        "role": "write",
+        "method": "fill"
+      },
+      "answer": {
+        "selector": "div[data-testid=\"copilot-message\"]",
+        "role": "read",
+        "mode": "last"
+      },
+      "new_chat": {
+        "selector": "button[aria-label=\"New chat\"]",
+        "role": "click"
+      }
+    },
+    "run": [],
+    "sha256": "8827fac13ba7f21d8616ba78767461aa4f39f94c0d9ad461e6de5787a2934a82"
   }
 }

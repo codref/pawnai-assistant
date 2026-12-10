@@ -171,8 +171,9 @@ def register_device(server_url: str, shared_token: str, name: str) -> DeviceIden
 DESKTOP_CAPABILITIES = ("speak", "notify", "timer_set")
 #: Added while the media module is on and mpv is installed (library playback).
 MEDIA_CAPABILITIES = ("media_play", "media_control")
-#: Added while "Lend my browser to Pawn" is on and Browse is connected.
-BROWSE_CAPABILITIES = ("browse_read", "browse_act", "browse_run")
+#: Added while "Lend my browser to Pawn" is on and Browse is connected
+#: (``browse_flow`` runs approved workflows, ``browse_demonstrate`` is Watch me).
+BROWSE_CAPABILITIES = ("browse_read", "browse_act", "browse_run", "browse_flow", "browse_demonstrate")
 
 
 class DeviceClient:
@@ -252,6 +253,10 @@ class DeviceClient:
     def media_url(self, url: str) -> str:
         """Server-relative ``/v1/media/…`` links → absolute on this server."""
         return f"{self.ident.server_url}{url}" if url.startswith("/") else url
+
+    def progress(self, command_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Interim result of a long command (Watch me: the tab it opened)."""
+        return self._call("POST", f"{self.base}/commands/{command_id}/progress", body)
 
     def recipe(self, slug: str) -> dict[str, Any]:
         """A stored browse recipe for ``browse_run`` (``{slug, name, sha256, start_url, ...}``)."""

@@ -1,0 +1,204 @@
+# Commands as speech recognition gets them wrong, or as people really say them:
+# a person still knows what was meant. Used to measure intent models
+# (scripts/eval_intents.py), NOT a fast-path contract: clients may miss these,
+# but must never run a different intent.
+# Same format as shared.fixtures, Android intent names. "-" = conversation, or
+# too garbled to act on: no local command may run.
+#
+# The lines below are a SEED written by hand from typical recognition slips.
+# Add real ones under "From the phone" (pawnai-assistant-android
+# scripts/intent-log.sh --fixtures), without names or private details.
+#
+# Canonical copy: pawnai contracts/utterances/.
+
+# --- clock
+it | che ore so | clock.time
+it | che or è sono | clock.time
+it | mi dici l'ora per favore che non vedo il telefono | clock.time
+it | ma che ore si sono fatte | clock.time
+it | dimmi un po' lora | clock.time
+en | what thyme is it | clock.time
+en | got the time pawn | clock.time
+it | che giorno e hoggi | clock.date
+it | quanti ne abbiamo oggi | clock.date
+it | oggi è martedì o mercoledì | clock.date
+en | what's todays day | clock.date
+
+# --- timer
+it | metti un taimer di cinque minuti | timer.set
+it | metti un time da dieci minuti | timer.set
+it | metti un temer di 5 minuti | timer.set
+it | imposta un tai mer di venti minuti | timer.set
+it | metti in timer di un quarto d'ora | timer.set
+it | fra dieci minuti dimmi di spegnere il forno | timer.set
+it | dimmelo tu quando sono passati tre minuti | timer.set
+it | metti un timer | timer.set
+it | mi conti quaranta secondi | timer.set
+it | timer pasta nove minuti | timer.set
+en | set a time or for ten minutes | timer.set
+en | said a timer for five minutes | timer.set
+en | give me a shout in twenty minutes | timer.set
+it | quanto manca al taimer | timer.status
+it | quanto tempo mi resta per la pasta | timer.status
+it | a che punto è il time | timer.status
+en | how long is left on the thymer | timer.status
+it | togli il taimer | timer.cancel
+it | cancella il temer della pasta | timer.cancel
+it | il timer non mi serve più | timer.cancel
+en | get rid of that timer | timer.cancel
+it | ferma un attimo il timer che poi lo riprendiamo | timer.pause
+it | metti in pausa il taimer | timer.pause
+it | fai ripartire il taimer da dove era | timer.resume
+en | carry on with the timer | timer.resume
+it | aggiungi altri due minuti al taimer | timer.add
+it | dagli ancora cinque minuti al timer | timer.add
+en | give the timer two more minutes | timer.add
+it | ho sentito il timer puoi smettere di suonare | timer.dismiss
+
+# --- radio
+it | metti vergin radio | radio.play
+it | metti virgin radio | radio.play
+it | mettimi radio di jay | radio.play
+it | metti radio dj | radio.play
+it | accendi la rario | radio.play
+it | accendila radio | radio.play
+it | sintonizza su erre ti elle centodue e cinque | radio.play
+it | mi fai sentire radio capitol | radio.play
+it | vorrei ascoltare un po' di radio | radio.play
+en | play bee bee see radio one | radio.play
+en | put the radio on would you | radio.play
+it | spegni la rario | radio.stop
+it | spengi la radio | radio.stop
+it | togli sta radio | radio.stop
+en | kill the radio | radio.stop
+it | che stazione è questa qui | radio.info
+it | che radio stiamo sentendo | radio.info
+en | which station am i listening to | radio.info
+
+# --- library playback
+it | riproduci la colezione jazz | media.play
+it | fammi sentire l'ultimo articolo che ho salvato | media.play
+it | leggimi l'ultimo articolo salvato | media.play
+it | metti la mia musika | media.play
+it | fammi ascoltare la collezione gez | media.play
+en | play my latest are tickle | media.play
+en | read me the last article i saved | media.play
+it | aggiungi alla coda l'ultimo articolo | media.queue
+it | dopo questo fammi sentire la collezione jazz | media.queue
+en | queue up my latest article after this | media.queue
+it | metti in pausa la riproduzzione | media.pause
+it | metti un attimo in pausa | media.pause
+it | fermalo un secondo che mi chiamano | media.pause
+en | paws the playback | media.pause
+it | riprendi la riproduzzione | media.resume
+it | vai avanti da dove eravamo con l'ascolto | media.resume
+en | carry on playing | media.resume
+it | prossimo brando | media.next
+it | salta questa canzone | media.next
+it | questa non mi piace metti la prossima | media.next
+en | skip this one | media.next
+it | brano precedete | media.prev
+it | torna alla canzone di prima | media.prev
+en | go back to the previous song | media.prev
+it | manda avanti di trenta secondi | media.seek
+it | torna indietro di dieci secondi non ho sentito | media.seek
+en | jump ahead half a minute | media.seek
+it | ferma la riproduzzione | media.stop
+en | stop the play back | media.stop
+
+# --- recording
+it | reggistra la riunione | recording.start
+it | inizia a registrare la riunione stand up | recording.start
+it | fai partire la reggistrazione | recording.start
+it | comincia a registrare per favore che iniziamo | recording.start
+en | start recordin the meeting | recording.start
+en | can you record this meeting | recording.start
+it | ferma la reggistrazione | recording.stop
+it | puoi smettere di registrare | recording.stop
+it | stoppa la registrazione abbiamo finito | recording.stop
+en | stop the wreck ording | recording.stop
+it | carica quello che hai registrato finora ma continua | recording.flush
+it | stai registrando in questo momento | recording.status
+it | ma la reggistrazione è partita | recording.status
+en | are we still recording | recording.status
+it | attiva la registrazione ambientale | recording.ambient
+it | spegni la registrazione ambiente | recording.ambient
+it | butta via la conversazione che stai registrando in automatico | recording.ambient_discard
+it | chiudi adesso la registrazione automatica e inviala | recording.ambient_cut
+
+# --- places
+it | ho parcheggiato cui | places.park
+it | ho parcheggato qui ricordatelo | places.park
+it | segnati dove ho lasciato la macchina | places.park
+en | i just park to here | places.park
+it | dove ho parcheggato | places.find_car
+it | dov'è la machina | places.find_car
+it | non mi ricordo dove ho messo l'auto | places.find_car
+en | where did i leave the car | places.find_car
+it | ricordati questo posto come palestra | places.mark
+it | segna questo punto si chiama orto | places.mark
+it | dove avevo segnato la palestra | places.find
+it | quanti pazzi ho fatto oggi | places.stats
+it | quanto ho caminato questa settimana | places.stats
+en | how many stairs did i walk today like steps | places.stats
+it | dove ho passato più tempo questa settimana | places.top
+it | smetti di tracciare i miei spostamenti | places.tracking
+
+# --- phone, hands-free, language, small talk
+it | smetti di condividere la posizzione | phone.share.off
+it | non mandare più la mia posizione al server | phone.share.off
+en | stop shearing my location | phone.share.off
+it | ricomincia a condividere la posizione | phone.share.on
+it | cosa stai condividendo col server adesso | phone.share.status
+en | what are you shearing right now | phone.share.status
+it | disattiva le mani libbere | handsfree.off
+it | non ascoltare più la parola di attivazione | handsfree.off
+it | attiva mani liberi | handsfree.on
+en | turn on hans free | handsfree.on
+it | parla in inglesi | language.set
+it | da adesso parliamo in francese | language.set
+en | speak it alien please | language.set
+it | buon giorno pawn come andiamo | core.greeting
+it | che cosa sai fare di bello | core.help
+it | quali comandi posso darti | core.help
+en | what kind of things can you do | core.help
+
+# --- conversation: mentions a command's words, or just talk. Nothing may run.
+it | qual è il miglior timer da cucina da comprare | -
+it | ieri il timer del forno si è rotto | -
+it | chi ha inventato la radio | -
+it | mia nonna ascoltava sempre la radio la domenica | -
+it | secondo te è legale registrare una telefonata | -
+it | a che ora chiude la farmacia in centro | -
+it | che ore sono adesso a tokyo | -
+it | quanto costa parcheggiare a milano | -
+it | come si dice buongiorno in giapponese | -
+it | raccontami una barzelletta | -
+it | che tempo fa domani a roma | -
+it | riassumimi la riunione di ieri | -
+it | cosa ne pensi dell'ultimo articolo che abbiamo letto | -
+it | quanti passi servono al giorno per stare in forma | -
+it | quali sono i vantaggi della musica classica per studiare | -
+it | spiegami come funziona il mutuo a tasso fisso | -
+it | accendi la luce in cucina | -
+it | mi sa che la macchina ha un problema al motore | -
+it | perché il server è lento oggi | -
+it | aiutami a scrivere una mail al commercialista | -
+en | who invented the radio | -
+en | what's a good podcast about history | -
+en | is it worth buying a kitchen timer | -
+en | what did we decide in yesterday's recording | -
+en | how do time zones work | -
+en | why do languages change over time | -
+en | tell me something interesting about cars | -
+en | should i pause my gym membership | -
+
+# --- noise and recogniser hallucinations. Nothing may run.
+it | sottotitoli a cura di qtss | -
+it | eh sì però cioè quindi | -
+it | la la di un per | -
+it | grazie per la visione | -
+en | thanks for watching | -
+en | uh the of a so | -
+
+# --- From the phone

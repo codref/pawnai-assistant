@@ -1,0 +1,16 @@
+{
+  "startedUrl": "https://forms.example.com/login",
+  "steps": [
+    {"kind": "fill", "selector": "#user", "value": "alex"},
+    {"kind": "fill", "selector": "#pass", "value": "", "redacted": true},
+    {"kind": "fill", "selector": "#pass", "value": "", "redacted": true},
+    {"kind": "click", "selector": "button[name=\"login\"]", "role": "button", "name": "Sign in"},
+    {"kind": "navigate", "url": "https://forms.example.com/new"},
+    {"kind": "select", "selector": "[name=\"team\"]", "value": "platform"},
+    {"kind": "check", "selector": "#urgent", "checked": true},
+    {"kind": "fill", "selector": "textarea[name=\"details\"]", "value": "Disk full on db-2"},
+    {"kind": "click", "selector": "button[type=\"submit\"]", "role": "button", "name": "Submit"},
+    {"kind": "navigate", "url": "https://forms.example.com/done"}
+  ],
+  "summary": "typed into #user\ntyped a password into #pass\nclicked Sign in\nselected platform\nchecked #urgent\ntyped into details\nclicked Submit"
+}

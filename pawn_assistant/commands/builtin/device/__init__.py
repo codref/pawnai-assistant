@@ -11,10 +11,12 @@ YAML ``commands.device`` block names an identity), this plugin:
   ``idle_after_s``, ``away`` on shutdown, plus a heartbeat;
 * hands ``media_play`` / ``media_control`` (library playback) to the
   ``media`` plugin, advertised while it is on and mpv is installed;
-* hands ``browse_read`` / ``browse_act`` / ``browse_run`` to the ``browse``
+* hands ``browse_read`` / ``browse_act`` / ``browse_run`` and the workflow
+  tools ``browse_flow`` / ``browse_demonstrate`` (Watch me) to the ``browse``
   plugin ("Lend my browser to Pawn") and advertises those tools only while
   that plugin is on and Browse is connected (re-checked every
-  ``capabilities_s`` and on every module toggle).
+  ``capabilities_s`` and on every module toggle). Watch me reports its tab
+  early through ``POST /v1/devices/{id}/commands/{command_id}/progress``.
 
 pawn-server then routes ``assistant_speak`` / ``assistant_timer`` to whichever
 assistant (laptop or phone) the user was last near. Protocol: pawnai
@@ -37,7 +39,7 @@ logger = logging.getLogger(__name__)
 SPEAK_INTENT = "device.speak"
 NOTIFY_INTENT = "device.notify"
 _WAKE_STATES = {"AWAKE", "LISTEN", "THINK", "SPEAK"}
-BROWSE_TOOLS = ("browse_read", "browse_act", "browse_run")
+BROWSE_TOOLS = ("browse_read", "browse_act", "browse_run", "browse_flow", "browse_demonstrate")
 MEDIA_TOOLS = ("media_play", "media_control")
 RESULT_MAX_BYTES = 200_000
 
@@ -274,7 +276,9 @@ class DeviceCommand(Command):
             logger.info("device: skipping expired %s %s", cmd.get("tool"), cid)
             return "skipped"
         try:
-            status, result, message = self.execute(str(cmd.get("tool") or ""), dict(cmd.get("args") or {}))
+            status, result, message = self.execute(
+                str(cmd.get("tool") or ""), dict(cmd.get("args") or {}), command_id=cid
+            )
         except Exception as exc:  # noqa: BLE001
             logger.exception("device: %s failed", cmd.get("tool"))
             status, result, message = "error", {}, str(exc)[:300]
@@ -287,7 +291,7 @@ class DeviceCommand(Command):
             logger.warning("device: could not post result for %s: %s", cid, exc)
         return status
 
-    def execute(self, tool: str, args: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    def execute(self, tool: str, args: dict[str, Any], *, command_id: str = "") -> tuple[str, dict[str, Any], str]:
         ctx = self.ctx
         if ctx is None:
             return "error", {}, "assistant not ready"
@@ -297,7 +301,14 @@ class DeviceCommand(Command):
             if browse is None:
                 return "denied", {"op": op, "code": "user_denied"}, "the user has not lent this browser to Pawn"
             fetch = self.client.recipe if self.client is not None and hasattr(self.client, "recipe") else None
-            return browse.handle(tool, args, fetch_recipe=fetch)
+            progress = None
+            if command_id and self.client is not None and hasattr(self.client, "progress"):
+                client = self.client
+
+                def progress(body: dict[str, Any]) -> Any:
+                    return client.progress(command_id, body)
+
+            return browse.handle(tool, args, fetch_recipe=fetch, progress=progress)
         if tool in MEDIA_TOOLS:
             media = self.media()
             if media is None:

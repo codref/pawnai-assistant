@@ -18,8 +18,12 @@ malicious page, and this browser holds real logins:
 * ``click`` / ``fill`` / ``type`` / ``press`` / ``select`` ask the user on the
   HUD (Allow / Allow on this site / Deny, ~25 s → deny) unless the host is
   trusted; nothing is ever typed into a password field;
-* recipes run only once their hash is approved on this machine
-  (``~/.config/pawn-assistant/approved-recipes.json``).
+* recipes and workflows run only once their hash is approved on this machine
+  (``~/.config/pawn-assistant/approved-recipes.json``); a workflow's writes,
+  clicks and page-agent questions ask like ``browse_act`` (a slot that is a
+  password field is refused);
+* Watch me (``browse_demonstrate``) records only in a tab it opens and shows
+  a HUD notice while it watches.
 """
 
 from __future__ import annotations
@@ -46,10 +50,11 @@ from pawn_assistant.browse_bridge import (
     recipe_hash,
 )
 from pawn_assistant.commands.base import Command, CommandContext
+from pawn_assistant.commands.builtin.browse import flows
 
 logger = logging.getLogger(__name__)
 
-BROWSE_TOOLS = ("browse_read", "browse_act", "browse_run")
+BROWSE_TOOLS = ("browse_read", "browse_act", "browse_run", "browse_flow", "browse_demonstrate")
 CONFIRM_OPS = {"click", "fill", "type", "press", "select"}
 DEFAULT_MAX_CHARS = 12000
 DONE_MAX_CHARS = 1500
@@ -92,6 +97,22 @@ def host_matches(host: str, patterns: Any) -> bool:
         if p and (host == p or host.endswith("." + p)):
             return True
     return False
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {"value": str(value)[:600]}
+
+
+def _scrub_steps(steps: Any) -> list[Any]:
+    """Recorded steps without typed secrets (Browse already blanks passwords)."""
+    out: list[Any] = []
+    for step in steps if isinstance(steps, list) else []:
+        if isinstance(step, dict) and (
+            step.get("redacted") or _PASSWORD.search(" ".join(str(step.get(k) or "") for k in ("selector", "name", "label")))
+        ):
+            step = {**step, "value": "", "redacted": True}
+        out.append(step)
+    return out
 
 
 class Refusal(Exception):
@@ -141,6 +162,7 @@ class BrowseCommand(Command):
         self.wall: Callable[[], float] = time.time
         self.mono: Callable[[], float] = time.monotonic
         self._lock = threading.Lock()  # one browse command at a time
+        self._demo_lock = threading.Lock()  # one Watch me recording / pick at a time
         self._tabs_lock = threading.Lock()
         self._asks: dict[str, tuple[threading.Event, list[str]]] = {}
         self._ask_seq = 0
@@ -215,9 +237,12 @@ class BrowseCommand(Command):
         tool: str,
         args: dict[str, Any],
         fetch_recipe: Optional[Callable[[str], dict[str, Any]]] = None,
+        progress: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> tuple[str, dict[str, Any], str]:
         op = str(args.get("op") or ("run" if tool == "browse_run" else ""))
-        with self._lock:
+        # Watch me waits minutes for the user: it must not hold up other commands.
+        lock = self._demo_lock if tool == "browse_demonstrate" else self._lock
+        with lock:
             try:
                 if self.bridge is None:
                     raise _error("browse_not_running", "Browse is not set up on this desktop")
@@ -227,6 +252,10 @@ class BrowseCommand(Command):
                     result = self.act(op, args)
                 elif tool == "browse_run":
                     result = self.run_recipe(args, fetch_recipe)
+                elif tool == "browse_flow":
+                    result = self.flow(op, args, fetch_recipe)
+                elif tool == "browse_demonstrate":
+                    result = self.demonstrate(op, args, progress)
                 else:
                     raise _error("unsupported", f"unsupported tool {tool}")
             except Refusal as exc:
@@ -476,22 +505,30 @@ class BrowseCommand(Command):
             json.dump(data, fh, indent=2, ensure_ascii=False)
         tmp.replace(path)
 
-    def _approve_recipe(self, digest: str, recipe: dict[str, Any], slug: str, dry_run: bool) -> None:
+    def _approve_recipe(
+        self, digest: str, recipe: dict[str, Any], slug: str, dry_run: bool, *, what: str = "recipe"
+    ) -> None:
         if digest in self.approved():
             return
         read_only = bool(recipe.get("read_only", True))
         steps = recipe.get("steps") or []
         if not isinstance(steps, list):
             steps = [str(steps)]
+        rows = {
+            what: str(recipe.get("name") or slug),
+            "start": str(recipe.get("start_url") or ""),
+            "origins": ", ".join(str(o) for o in recipe.get("origins") or []) or "—",
+            "mode": "read-only" if read_only else "CAN CHANGE THINGS (not read-only)",
+        }
+        slots = recipe.get("slots")
+        if isinstance(slots, dict) and slots:
+            rows["areas"] = ", ".join(
+                f"{k} ({v.get('role')})" for k, v in slots.items() if isinstance(v, dict)
+            )[:200]
         answer = self.ask(
             {
-                "question": "Pawn wants to run a recipe in your browser" + (" (dry run)" if dry_run else ""),
-                "rows": {
-                    "recipe": str(recipe.get("name") or slug),
-                    "start": str(recipe.get("start_url") or ""),
-                    "origins": ", ".join(str(o) for o in recipe.get("origins") or []) or "—",
-                    "mode": "read-only" if read_only else "CAN CHANGE THINGS (not read-only)",
-                },
+                "question": f"Pawn wants to run a {what} in your browser" + (" (dry run)" if dry_run else ""),
+                "rows": rows,
                 "steps": [str(s)[:200] for s in steps[:20]],
                 "warn": not read_only,
                 "buttons": [
@@ -508,8 +545,401 @@ class BrowseCommand(Command):
         if answer == "allow_once":
             return
         if answer is None:
-            raise _deny(f"recipe {slug} is not approved on this device", "not_approved")
-        raise _deny(f"the user refused recipe {slug}")
+            raise _deny(f"{what} {slug} is not approved on this device", "not_approved")
+        raise _deny(f"the user refused {what} {slug}")
+
+    # ------------------------------------------------------------------ browse_flow (workflows)
+    #
+    # Port of pawnai pawn_server/core/browser/workflows.py (run_browse_flow,
+    # _ask): the server validated the args; this side re-checks the note's
+    # hash, keeps its own approval list and asks before anything is sent.
+
+    def flow(self, op: str, args: dict[str, Any], fetch: Optional[Callable[[str], dict[str, Any]]]) -> dict[str, Any]:
+        budget = max(5.0, min(float(args.get("timeout_s") or 60), 180.0))
+        if op == "close":
+            tab = self._own_tab(args)
+            self._close(tab)
+            return {"op": op, "tab": tab}
+        if op not in ("run", "open", "write", "click", "read", "ask"):
+            raise _error("bad_args", f"unknown browse_flow op {op!r}")
+        slug, recipe, digest = self._load_workflow(args, fetch)
+        dry = bool(args.get("dry_run")) and op in ("run", "open")
+        self._approve_recipe(digest, recipe, slug, dry, what="workflow")
+        result: dict[str, Any] = {"op": op, "workflow": slug, "sha256": digest, "dry_run": dry}
+
+        if op in ("write", "click", "read"):
+            tab = self._own_tab(args)
+            name = str(args.get("slot") or "")
+            result.update({"tab": tab, "slot": name})
+            if op == "write":
+                slot = self._slot(recipe, name, "write")
+                result["done"] = self._shrink(
+                    self._slot_write(tab, name, slot, str(args.get("text") or ""), bool(args.get("submit")), budget)
+                )
+            elif op == "click":
+                slot = self._slot(recipe, name, "click")
+                result["done"] = self._shrink(self._slot_click(tab, name, slot, budget))
+            else:
+                slot = self._slot(recipe, name, "read")
+                after = args.get("after_count")
+                code = flows.slot_read_code(
+                    str(slot["selector"]),
+                    str(args.get("mode") or slot.get("mode") or "text"),
+                    after_count=int(after) if isinstance(after, int) else None,
+                    wait_ms=int(args.get("wait_ms") or 20_000),
+                )
+                result["read"] = self._exec(tab, code, budget)
+            return result
+
+        if op == "ask":
+            if recipe.get("kind") != "page_agent":
+                raise _error("bad_recipe", f"{slug} is not a page agent (kind: page_agent)")
+            result.update(self._ask_page_agent(recipe, args, budget))
+            return result
+
+        # run / open: a fresh tab at start_url, the setup script, slot counts.
+        tab, info = self._setup_tab(recipe, dict(args.get("params") or {}), budget)
+        result.update({"tab": tab, **info})
+        keep = op == "open" and not dry
+        try:
+            slots = {k: str(v.get("selector") or "") for k, v in (recipe.get("slots") or {}).items()}
+            counts = self._exec(tab, flows.count_code(slots), budget) if slots else {}
+            result["slots"] = counts if isinstance(counts, dict) else {}
+            if op == "run" and not dry:
+                result["steps"] = self._run_steps(tab, recipe, dict(args.get("params") or {}), result["slots"], budget)
+        except Exception:
+            keep = False
+            raise
+        finally:
+            if not keep:
+                self._close_quietly(tab)
+        return result
+
+    def _load_workflow(
+        self, args: dict[str, Any], fetch: Optional[Callable[[str], dict[str, Any]]]
+    ) -> tuple[str, dict[str, Any], str]:
+        slug = str(args.get("workflow") or "").strip()
+        expected = str(args.get("sha256") or "").strip().lower()
+        if not slug or not expected:
+            raise _error("bad_args", "workflow and sha256 are required")
+        if fetch is None:
+            raise _error("unsupported", "no recipe endpoint on this device")
+        try:
+            recipe = fetch(slug)
+        except Exception as exc:
+            raise _error("bad_recipe", f"could not fetch workflow {slug}: {exc}") from exc
+        if not isinstance(recipe, dict) or recipe.get("kind") not in flows.WORKFLOW_KINDS:
+            raise _error("bad_recipe", f"{slug} is not a workflow (kind: workflow or page_agent)")
+        start_url = recipe.get("start_url")
+        origins = recipe.get("origins") or []
+        slots = recipe.get("slots")
+        if not isinstance(start_url, str) or not start_url.startswith(("http://", "https://")):
+            raise _error("bad_recipe", "workflow has no http(s) start_url")
+        if not isinstance(origins, list) or not all(isinstance(o, str) for o in origins):
+            raise _error("bad_recipe", "workflow origins must be a list of strings")
+        if not isinstance(slots, dict) or not all(
+            isinstance(v, dict) and isinstance(v.get("selector"), str) for v in slots.values()
+        ):
+            raise _error("bad_recipe", "workflow slots must map names to {selector, role}")
+        # Never trust the server's own sha256 field: recompute.
+        digest = flows.workflow_hash(recipe)
+        if digest != expected:
+            raise _error("recipe_changed", f"workflow {slug} changed (hash {digest[:12]}… ≠ {expected[:12]}…)")
+        bad = forbidden_names(str(recipe.get("script") or ""))
+        if bad:
+            raise _error("bad_recipe", f"workflow script uses forbidden names: {', '.join(bad)}")
+        self._check_host_lists([host_of(start_url), *origins])
+        return slug, recipe, digest
+
+    @staticmethod
+    def _slot(recipe: dict[str, Any], name: str, role: str) -> dict[str, Any]:
+        slots = recipe.get("slots") or {}
+        slot = slots.get(name)
+        roles = (role, "read") if role == "ready" else (role,)
+        if not isinstance(slot, dict) or slot.get("role") not in roles:
+            known = ", ".join(f"{k} ({v.get('role')})" for k, v in slots.items()) or "none"
+            raise _error("bad_slot", f"{recipe.get('slug') or 'workflow'} has no {role} slot {name!r}; slots: {known}")
+        return slot
+
+    def _setup_tab(self, recipe: dict[str, Any], params: dict[str, str], budget: float) -> tuple[str, dict[str, Any]]:
+        """A new Pawn tab at the workflow's start URL with its setup script run.
+
+        A sign-in page or bot check leaves the tab open (the user is here and
+        can sign in) and answers ``needs_human``; other failures close it."""
+        start_url = str(recipe["start_url"])
+        start_host = host_of(start_url)
+        allowed = [start_host] + [o for o in recipe.get("origins") or [] if norm_host(o) != start_host]
+        read_only = bool(recipe.get("read_only", True))
+        nav, tab = self._navigate(
+            {
+                "url": start_url,
+                "readOnly": read_only,
+                "allowedOrigins": allowed,
+                "group": GROUP,
+                "waitUntil": "load",
+                "timeout": int(min(budget, 30.0) * 1000),
+            },
+            allowed,
+            read_only=read_only,
+        )
+        info: dict[str, Any] = {"url": nav.get("url") or start_url}
+        for key in ("title", "status"):
+            if nav.get(key) is not None:
+                info[key] = nav[key]
+        self._copy_flags(nav, info)
+        wall = flows.login_wall(start_url, nav)
+        if wall:
+            self._notice(tab, f"Pawn needs you: {wall}. Sign in in that tab, then ask Pawn again.")
+            raise _error("needs_human", wall)
+        try:
+            script = str(recipe.get("script") or "")
+            if script.strip():
+                info["setup"] = self._shrink(self._exec(tab, flows.setup_code(script, params), budget))
+        except Exception:
+            self._close_quietly(tab)
+            raise
+        return tab, info
+
+    def _exec(self, tab: str, code: str, budget_s: float) -> Any:
+        ms = int(budget_s * 1000)
+        return self._call("execute", {"code": code, "tab": tab, "timeoutMs": ms}, tab=tab, timeout_ms=ms).value
+
+    def _close_quietly(self, tab: str) -> None:
+        try:
+            self._close(tab)
+        except BrowseError as exc:
+            logger.info("browse: could not close workflow tab %s: %s", tab, exc)
+
+    def _slot_is_password(self, tab: str, selector: str) -> bool:
+        """True when the slot's selector or element is a password field."""
+        if _PASSWORD.search(selector):
+            return True
+        code = (
+            "return await page.evaluate(() => { const e = document.querySelector("
+            + json.dumps(selector)
+            + "); return !!(e && ((e.type || '') + '').toLowerCase() === 'password'); });"
+        )
+        try:
+            value = self._exec(tab, code, 10.0)
+        except BrowseError:
+            return False
+        # A bare boolean comes back as text ("true"), not JSON.
+        return value is True or str(value).strip().lower() == "true"
+
+    def _slot_write(
+        self, tab: str, name: str, slot: dict[str, Any], text: str, submit: bool, budget: float, *, confirm: bool = True
+    ) -> Any:
+        selector = str(slot["selector"])
+        tool = "type" if slot.get("method") == "type" else "fill"
+        key = "text" if tool == "type" else "value"
+        if self._slot_is_password(tab, selector):
+            raise _deny("Pawn never types into password fields")
+        if confirm:
+            self._confirm_action(
+                tab, tool, {"selector": selector, "label": f"area '{name}'", key: text, "submit": submit}, password=False
+            )
+        ms = int(min(budget, 20.0) * 1000)
+        call = {"tab": tab, "selector": selector, key: text, "submit": bool(submit), "timeout": ms}
+        return self._call(tool, call, tab=tab, timeout_ms=ms).value
+
+    def _slot_click(self, tab: str, name: str, slot: dict[str, Any], budget: float, *, confirm: bool = True) -> Any:
+        selector = str(slot["selector"])
+        if confirm:
+            self._confirm_action(tab, "click", {"selector": selector, "label": f"area '{name}'"}, password=False)
+        ms = int(min(budget, 20.0) * 1000)
+        return self._call("click", {"tab": tab, "selector": selector, "timeout": ms}, tab=tab, timeout_ms=ms).value
+
+    def _run_steps(
+        self, tab: str, recipe: dict[str, Any], params: dict[str, str], baseline: dict[str, Any], budget: float
+    ) -> list[dict[str, Any]]:
+        slots = recipe.get("slots") or {}
+        out: list[dict[str, Any]] = []
+        for step in recipe.get("run") or []:
+            wait_ms = int(step.get("wait_ms") or 20_000)
+            if "write" in step:
+                name = str(step["write"])
+                text = params.get(str(step.get("from") or ""), "")
+                done = self._slot_write(tab, name, slots[name], text, bool(step.get("submit")), budget)
+                out.append({"write": name, "submit": bool(step.get("submit")), "done": self._shrink(done)})
+            elif "click" in step:
+                name = str(step["click"])
+                out.append({"click": name, "done": self._shrink(self._slot_click(tab, name, slots[name], budget))})
+            elif "read" in step:
+                name = str(step["read"])
+                slot = slots[name]
+                after = baseline.get(name) if step.get("new") else None
+                code = flows.slot_read_code(
+                    str(slot["selector"]),
+                    str(step.get("mode") or slot.get("mode") or "text"),
+                    after_count=int(after) if isinstance(after, int) else None,
+                    wait_ms=wait_ms,
+                )
+                out.append({"read": name, **_as_dict(self._exec(tab, code, budget))})
+            elif "wait" in step:
+                name = str(step["wait"])
+                ready = self._exec(tab, flows.ready_code(str(slots[name]["selector"]), wait_ms), budget)
+                out.append({"wait": name, **_as_dict(ready)})
+        return out
+
+    def _ask_page_agent(self, recipe: dict[str, Any], args: dict[str, Any], budget: float) -> dict[str, Any]:
+        """One question to a page agent (pawnai workflows.py ``_ask``).
+
+        Reuses ``args["tab"]`` while it still answers, else opens a fresh tab
+        (``opened: true``) that stays open for the next question."""
+        t0 = self.mono()
+        slots = recipe.get("slots") or {}
+        answer = str(self._slot(recipe, "answer", "read")["selector"])
+        input_slot = self._slot(recipe, "input", "write")
+        question = str(args.get("text") or "")
+        if not question.strip():
+            raise _error("bad_args", "ask needs text")
+        out: dict[str, Any] = {"opened": False}
+        tab: Optional[str] = None
+        baseline: Any = None
+        wanted = str(args.get("tab") or "").strip()
+        if wanted and wanted in self.tabs:
+            try:
+                baseline = self._exec(wanted, flows.answer_state_code(answer), min(budget, 15.0))
+                tab = wanted
+            except BrowseError as exc:
+                logger.info("browse: page agent tab %s gone (%s), opening a new one", wanted, exc)
+        if tab is None or not isinstance(baseline, dict):
+            tab, info = self._setup_tab(recipe, dict(args.get("params") or {}), budget)
+            out.update({"opened": True, **info})
+        out["tab"] = tab
+        try:
+            if self._slot_is_password(tab, str(input_slot["selector"])):
+                raise _deny("Pawn never types into password fields")
+            # One OK covers the whole question (new chat, typing, sending).
+            self._confirm_action(
+                tab,
+                "type" if input_slot.get("method") == "type" else "fill",
+                {
+                    "selector": str(input_slot["selector"]),
+                    "label": f"{recipe.get('name') or recipe.get('slug') or 'page agent'} (ask)",
+                    "value": question,
+                    "text": question,
+                    "submit": True,
+                },
+                password=False,
+            )
+            if args.get("new_chat") and "new_chat" in slots:
+                self._slot_click(tab, "new_chat", slots["new_chat"], budget, confirm=False)
+                out["new_chat"] = True
+            if "ready" in slots:
+                ready = self._exec(tab, flows.ready_code(str(slots["ready"]["selector"]), 20_000), budget)
+                if isinstance(ready, dict) and not ready.get("ready"):
+                    raise _error("not_ready", f"{recipe.get('slug') or 'page agent'}: the page never showed its ready area")
+            if out["opened"] or out.get("new_chat") or not isinstance(baseline, dict):
+                baseline = self._exec(tab, flows.answer_state_code(answer), budget)
+            base = baseline if isinstance(baseline, dict) else {}
+            before_count = int(base.get("count") or 0)
+            before_last = "\n\n".join(str(t) for t in (base.get("texts") or [])[-1:])
+            written = self._slot_write(tab, "input", input_slot, question, True, budget, confirm=False)
+            out["written"] = self._shrink(written)
+            # What is left of the budget goes to waiting; keep 5 s to answer.
+            left_ms = int((budget - (self.mono() - t0) - 5.0) * 1000)
+            wait_ms = max(5_000, min(int(args.get("wait_ms") or flows.ASK_WAIT_MS), left_ms))
+            code = flows.answer_code(answer, before_count=before_count, before_last=before_last, question=question, wait_ms=wait_ms)
+            out["read"] = _as_dict(self._exec(tab, code, wait_ms / 1000 + 5))
+        except Exception:
+            if out["opened"]:
+                self._close_quietly(tab)
+            raise
+        return out
+
+    # ------------------------------------------------------------------ browse_demonstrate (Watch me)
+    #
+    # Port of pawnai pawn_server/core/browser/demonstrate.py
+    # (run_browse_demonstrate). Runs under its own lock: it waits for a person.
+
+    def demonstrate(
+        self, op: str, args: dict[str, Any], progress: Optional[Callable[[dict[str, Any]], None]]
+    ) -> dict[str, Any]:
+        if op == "close":
+            tab = self._own_tab(args)
+            self._close(tab)
+            return {"op": op, "tab": tab}
+        if op == "pick":
+            if args.get("tab"):
+                head: dict[str, Any] = {"op": op, "tab": self._own_tab(args)}
+            else:
+                head = self._open_kept(op, args, progress)
+            wait = max(5.0, min(float(args.get("timeout_s") or flows.DEFAULT_PICK_S), 600.0))
+            code = flows.pick_code(str(args.get("prompt") or "Click the page area"), str(args.get("role") or "read"), wait)
+            ms = int((wait + 10) * 1000)
+            out = self._call("execute", {"code": code, "tab": head["tab"], "timeoutMs": ms}, tab=head["tab"], timeout_ms=ms).value
+            return {**head, "pick": out if isinstance(out, dict) else {"value": out}}
+        if op != "record":
+            raise _error("bad_args", f"unknown browse_demonstrate op {op!r}")
+        wait = max(10.0, min(float(args.get("timeout_s") or flows.DEFAULT_RECORD_S), 1800.0))
+        head = self._open_kept(op, args, progress)
+        tab = head["tab"]
+        notice = self.widget_id(f"notice-{tab}")
+        if self.ctx is not None:
+            self.ctx.ui.open(
+                notice,
+                "text",
+                command=self.name,
+                title="PAWN IS WATCHING",
+                anchor="tr",
+                data={"text": f"Pawn is watching on {host_of(head['url']) or 'the page'}: do the steps, then click Continue."},
+            )
+        try:
+            ms = int((wait + 25) * 1000)
+            out = self._call(
+                "demonstrate",
+                {
+                    "tab": tab,
+                    "message": str(args.get("message") or "Show Pawn the steps, then click Continue"),
+                    "timeoutSeconds": int(wait),
+                },
+                tab=tab,
+                timeout_ms=ms,
+            ).value
+        except Exception:
+            self._close_quietly(tab)
+            raise
+        finally:
+            if self.ctx is not None:
+                self.ctx.ui.close(notice)
+        out = out if isinstance(out, dict) else {"steps": []}
+        return {
+            **head,
+            "phase": "done",
+            "started_url": str(out.get("startedUrl") or head["url"]),
+            "steps": _scrub_steps(out.get("steps") or []),
+            "summary": out.get("summary") or "",
+        }
+
+    def _open_kept(
+        self, op: str, args: dict[str, Any], progress: Optional[Callable[[dict[str, Any]], None]]
+    ) -> dict[str, Any]:
+        """A Pawn tab that stays open (Watch me), reported through *progress*."""
+        url, origins = self._open_args(args)
+        nav, tab = self._navigate(
+            {
+                "url": url,
+                "readOnly": False,
+                "allowedOrigins": origins,
+                "group": GROUP,
+                "keepOpen": True,
+                "waitUntil": "load",
+                "timeout": 30000,
+            },
+            origins,
+            read_only=False,
+        )
+        head: dict[str, Any] = {"op": op, "tab": tab, "url": str(nav.get("url") or url)}
+        if nav.get("title") is not None:
+            head["title"] = nav["title"]
+        self._copy_flags(nav, head)
+        if progress is not None:
+            try:
+                progress({**head, "phase": "recording" if op == "record" else "picking"})
+            except Exception as exc:  # noqa: BLE001 — the portal just won't show the tab early
+                logger.info("browse: progress report failed: %s", exc)
+        return head
 
     # ------------------------------------------------------------------ safety
 
@@ -583,16 +1013,24 @@ class BrowseCommand(Command):
             return None
         return bool(_PASSWORD.search(line))
 
-    def _confirm_action(self, tab: str, op: str, args: dict[str, Any]) -> None:
+    def _confirm_action(
+        self, tab: str, op: str, args: dict[str, Any], *, password: Optional[bool] = None
+    ) -> None:
         info = self.tabs[tab]
         host = info.host or "?"
-        pw = self.password_target(tab, op, args)
+        pw = password if password is not None else self.password_target(tab, op, args)
         if pw:
             raise _deny("Pawn never types into password fields")
         trusted = host_matches(host, self.trusted_hosts) or host in self.session_sites
         if trusted and pw is False:
             return
-        target = self._target_line(tab, args) or args.get("selector") or args.get("ref") or "the focused element"
+        target = (
+            self._target_line(tab, args)
+            or args.get("label")
+            or args.get("selector")
+            or args.get("ref")
+            or "the focused element"
+        )
         rows = {"site": host, "action": op, "target": str(target)[:160]}
         if op == "fill":
             rows["value"] = str(args.get("value") or "")[:120]

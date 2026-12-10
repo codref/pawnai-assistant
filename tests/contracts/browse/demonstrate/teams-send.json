@@ -1,0 +1,16 @@
+{
+  "startedUrl": "https://teams.example.com/v2/",
+  "steps": [
+    {"kind": "click", "selector": "[data-tid=\"search-box\"]", "role": "button", "name": "Search"},
+    {"kind": "fill", "selector": "input[aria-label=\"Search\"]", "value": "M"},
+    {"kind": "fill", "selector": "input[aria-label=\"Search\"]", "value": "Ma"},
+    {"kind": "fill", "selector": "input[aria-label=\"Search\"]", "value": "Marco"},
+    {"kind": "click", "selector": "[data-tid=\"people-result\"]", "role": "button", "name": "Marco Rossi"},
+    {"kind": "navigate", "url": "https://teams.example.com/v2/chat/19:abc"},
+    {"kind": "fill", "selector": "[data-tid=\"ckeditor\"]", "value": "the"},
+    {"kind": "fill", "selector": "[data-tid=\"ckeditor\"]", "value": "the deck"},
+    {"kind": "fill", "selector": "[data-tid=\"ckeditor\"]", "value": "the deck is ready"},
+    {"kind": "fill", "selector": "[data-tid=\"ckeditor\"]", "value": ""}
+  ],
+  "summary": "clicked Search\ntyped \"Marco\" into input[aria-label=\"Search\"]\nclicked Marco Rossi\nwent to https://teams.example.com/v2/chat/19:abc\ntyped \"the deck is ready\" into [data-tid=\"ckeditor\"]"
+}
