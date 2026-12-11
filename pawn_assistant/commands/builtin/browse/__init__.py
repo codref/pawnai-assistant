@@ -592,8 +592,8 @@ class BrowseCommand(Command):
             return result
 
         if op == "ask":
-            if recipe.get("kind") != "page_agent":
-                raise _error("bad_recipe", f"{slug} is not a page agent (kind: page_agent)")
+            if not flows.askable(recipe):
+                raise _error("bad_recipe", f"{slug} is not a page agent (kind: page_agent, or slots input + answer)")
             result.update(self._ask_page_agent(recipe, args, budget))
             return result
 

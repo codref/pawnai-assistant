@@ -203,3 +203,17 @@ def test_watch_me_record_reports_the_tab_and_scrubs_secrets(rig: Rig) -> None:
 def test_watch_me_refuses_foreign_tabs(rig: Rig) -> None:
     status, result, _ = rig.send("browse_demonstrate", {"op": "pick", "tab": "12345", "role": "read", "prompt": "x", "timeout_s": 60})
     assert status == "denied" and result["code"] == "user_denied"
+
+
+def test_recorded_chat_workflow_can_be_asked(rig: Rig) -> None:
+    """Watch me records a chat page as kind workflow; input + answer is enough."""
+    slots = {**VECTOR["slots"], "send": {"selector": "button[aria-label=\"Send\"]", "role": "click"}}
+    recipe = _recipe(kind="workflow", slots=slots, params=[{"name": "text", "description": "", "required": True}])
+    rig.dev.client.recipes["chat"] = recipe
+    status, result, message = _ask(rig, workflow="chat", sha256=flows.workflow_hash(recipe))
+    assert status == "ok", message
+    assert result["read"]["text"].startswith("You have 3 unread")
+    plain = _recipe(kind="workflow", slots={"send": slots["send"]})
+    rig.dev.client.recipes["plain"] = plain
+    status, result, _ = _ask(rig, workflow="plain", sha256=flows.workflow_hash(plain))
+    assert status == "error" and result["code"] == "bad_recipe"
