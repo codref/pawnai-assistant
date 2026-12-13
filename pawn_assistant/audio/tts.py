@@ -91,6 +91,9 @@ class PiperTTS:
                 return
             logger.info("unloading Piper voice")
             self._voice = None
+        from pawn_assistant.memtrim import release_memory
+
+        release_memory("piper unload")
 
     def _schedule_unload(self) -> None:
         if self._unload_timer is not None:

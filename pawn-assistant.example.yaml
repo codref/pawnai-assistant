@@ -64,6 +64,11 @@ vad:
   post_wake_arm_ms: 400
   # Drop this much from the head of each utterance (wake-beep leakage into the mic).
   head_trim_ms: 400
+  # Conversation mode re-opens the mic after each reply. Cap the turns in a row
+  # without the wake word (0 = no cap), and drop follow-ups that don't sound
+  # like an allowed language (TV, room noise; 0 = off).
+  max_followup_turns: 6
+  followup_min_lang_mass: 0.5
 
 languages:
   # Languages PAWN understands and answers in. Each utterance is assigned one of

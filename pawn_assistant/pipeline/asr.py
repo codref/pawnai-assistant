@@ -23,6 +23,9 @@ class TranscriptResult:
     language: Optional[str] = None
     # Confidence of that language (renormalised over the allowed set).
     language_prob: float = 0.0
+    # Share of Whisper's raw language ID that falls on the allowed languages
+    # (None = not measured). Low = foreign speech or noise, not the user.
+    allowed_mass: Optional[float] = None
 
     @property
     def rtf(self) -> float:
@@ -149,6 +152,9 @@ class WhisperASR:
                 return
             logger.info("unloading faster-whisper")
             self._model = None
+        from pawn_assistant.memtrim import release_memory
+
+        release_memory("whisper unload")
 
     def _schedule_unload(self) -> None:
         if self._unload_timer is not None:
@@ -172,7 +178,7 @@ class WhisperASR:
         duration_ms = 1000.0 * len(wav) / float(sample_rate)
         t0 = time.perf_counter()
         with self._lock:
-            language, prob = self._pick_language(wav)
+            language, prob, mass = self._pick_language(wav)
             prompt = self._prompt_for(language)
             segments, info = self._model.transcribe(
                 wav,
@@ -194,7 +200,12 @@ class WhisperASR:
         infer_ms = (time.perf_counter() - t0) * 1000.0
         self._schedule_unload()
         return TranscriptResult(
-            text=text, duration_ms=duration_ms, infer_ms=infer_ms, language=language, language_prob=prob
+            text=text,
+            duration_ms=duration_ms,
+            infer_ms=infer_ms,
+            language=language,
+            language_prob=prob,
+            allowed_mass=mass,
         )
 
     def _prompt_for(self, language: Optional[str]) -> str:
@@ -214,13 +225,15 @@ class WhisperASR:
             return len(wav) / 16_000.0
         return sum(s["end"] - s["start"] for s in spans) / 16_000.0
 
-    def _pick_language(self, wav: np.ndarray) -> tuple[Optional[str], float]:
-        """(language to decode in, its probability). None = let Whisper detect freely."""
+    def _pick_language(self, wav: np.ndarray) -> tuple[Optional[str], float, Optional[float]]:
+        """(language to decode in, its probability, allowed-set mass).
+
+        Language None = let Whisper detect freely; mass None = not measured."""
         if self.tracker is None:
-            return self.language, 1.0 if self.language else 0.0
+            return self.language, 1.0 if self.language else 0.0, None
         forced, candidates = self.tracker.asr_plan()
         if forced or not candidates:
-            return forced, 1.0 if forced else 0.0
+            return forced, 1.0 if forced else 0.0, None
         try:
             from faster_whisper.vad import VadOptions
 
@@ -231,7 +244,7 @@ class WhisperASR:
             )
         except Exception as exc:  # noqa: BLE001 — e.g. VAD found no speech at all
             logger.warning("language detection failed (%s) — using %s", exc, self.tracker.prior())
-            return self.tracker.prior(), 0.0
+            return self.tracker.prior(), 0.0, None
         probs = {str(code): float(p) for code, p in (all_probs or ())}
         from pawn_assistant.lang import SHORT_CLIP_S
 
@@ -243,4 +256,5 @@ class WhisperASR:
             prob,
             ", ".join(f"{c}={probs.get(c, 0.0):.2f}" for c in candidates),
         )
-        return language, prob
+        mass = sum(probs.get(c, 0.0) for c in candidates)
+        return language, prob, mass

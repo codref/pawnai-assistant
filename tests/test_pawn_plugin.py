@@ -312,6 +312,56 @@ def test_followup_noise(text, noise):
     assert is_followup_noise(text) is noise
 
 
+@pytest.mark.parametrize("text", ["Thank you.", "thanks", "You", "Bye bye."])
+def test_followup_stock_hallucinations_are_noise(text):
+    from pawn_assistant.pipeline.loop import is_followup_noise
+
+    assert is_followup_noise(text) is True
+
+
+@pytest.mark.parametrize("text,mass,min_mass,reason", [
+    ("Das ist so schön!", 0.12, 0.5, "foreign_language(mass=0.12)"),
+    ("che ore sono", 0.93, 0.5, None),
+    ("Das ist so schön!", 0.12, 0.0, None),  # off
+    ("che ore sono", None, 0.5, None),  # remote ASR: not measured
+    ("Mmm.", 0.99, 0.5, "noise_words"),
+])
+def test_followup_noise_reason(text, mass, min_mass, reason):
+    from pawn_assistant.pipeline.asr import TranscriptResult
+    from pawn_assistant.pipeline.loop import followup_noise_reason
+
+    result = TranscriptResult(text, 1000.0, 100.0, "it", 0.9, allowed_mass=mass)
+    assert followup_noise_reason(result, min_mass) == reason
+
+
+def test_followup_turns_are_capped_without_the_wake_word(env):
+    ctx, router, _ = env
+    loop = _loop(router)
+    loop.settings = type("S", (), {"max_followup_turns": 3})()
+    loop._on_followup_timeout = lambda: loop.calls.append("timeout")
+    router.handle("parliamo")
+    for _ in range(4):
+        loop._after_turn()
+    assert loop.calls == ["followup", "followup", "followup", "timeout"]
+
+
+def test_followup_cap_resets_on_idle(env):
+    ctx, router, _ = env
+    loop = _loop(router)
+    loop.settings = type("S", (), {"max_followup_turns": 1})()
+    loop._on_followup_timeout = lambda: loop.calls.append("timeout")
+    router.handle("parliamo")
+    loop._after_turn()
+    assert loop._followup_turns == 1
+    # The chain ends (timeout / wake word needed again): the real reset runs.
+    loop._reset_turn = lambda **k: None
+    loop._set_state = lambda st: None
+    WakeLoop._return_to_idle(loop)
+    assert loop._followup_turns == 0
+    loop._after_turn()  # a fresh conversation gets its own turns
+    assert loop.calls == ["followup", "followup"]
+
+
 def test_noise_in_the_followup_keeps_listening_for_what_is_left(env):
     import time as _time
 

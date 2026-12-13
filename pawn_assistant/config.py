@@ -49,6 +49,13 @@ class Settings:
     # Drop this much audio from the head of each utterance: the wake beep leaks
     # from the speaker into the mic and Whisper would otherwise hear a tone.
     head_trim_ms: int = 400
+    # Conversation mode: follow-up turns in a row (no wake word) before PAWN
+    # stops re-opening the mic. Breaks loops fed by room noise / TV. 0 = no cap.
+    max_followup_turns: int = 6
+    # A follow-up transcript is dropped as noise when the allowed languages
+    # hold less than this share of the language ID (TV in another language,
+    # garbled noise). 0 = off. Only local Whisper reports it.
+    followup_min_lang_mass: float = 0.5
     beep_mute_ms: int = 600
     # Refractory after a full turn so openWakeWord can refill features.
     wake_debounce_ms: int = 1_200
@@ -287,6 +294,8 @@ YAML_KEYS: dict[tuple[str, str], str] = {
     ("vad", "min_speech_ms"): "min_speech_ms",
     ("vad", "post_wake_arm_ms"): "post_wake_arm_ms",
     ("vad", "head_trim_ms"): "head_trim_ms",
+    ("vad", "max_followup_turns"): "max_followup_turns",
+    ("vad", "followup_min_lang_mass"): "followup_min_lang_mass",
     ("asr", "model"): "whisper_model",
     ("asr", "compute_type"): "whisper_compute_type",
     ("asr", "language"): "asr_language",

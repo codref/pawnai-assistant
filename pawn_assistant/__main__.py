@@ -209,6 +209,9 @@ def serve(
 ) -> None:
     """Start the wake loop and serve the HUD."""
     from pawn_assistant.config import load_settings
+    from pawn_assistant.memtrim import limit_arenas
+
+    limit_arenas()  # before the pipeline threads start allocating
 
     overrides = {
         "host": host,

@@ -81,6 +81,8 @@ SCHEMA = Schema(
             F("min_speech_ms", "int", 400, "Speech needed before silence can end the turn.", apply="live", min=0, max=5000, step=50, unit="ms"),
             F("post_wake_arm_ms", "int", 400, "After the beep, ignore the energy fallback this long.", apply="live", min=0, max=3000, step=50, unit="ms"),
             F("head_trim_ms", "int", 400, "Cut from the head of each utterance (beep leakage).", apply="live", min=0, max=2000, step=50, unit="ms"),
+            F("max_followup_turns", "int", 6, "Conversation turns in a row without the wake word (stops noise loops). 0 = no cap.", apply="live", min=0, max=50, step=1),
+            F("followup_min_lang_mass", "float", 0.5, "In a conversation, drop what doesn't sound like your languages (TV, noise). 0 = off.", apply="live", min=0, max=1, step=0.05),
         )),
         Section("barge_in", "Barge-in", group="Listening", help="Say the wake word while PAWN talks to cut it off.", fields=(
             F("enabled", "bool", True, "Allow cutting PAWN off."),

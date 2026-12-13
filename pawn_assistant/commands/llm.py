@@ -269,6 +269,9 @@ class IntentLLM:
                 close()
             self._llm = None
             self._grammar = None
+        from pawn_assistant.memtrim import release_memory
+
+        release_memory("intent LLM unload")
 
     def _schedule_unload(self) -> None:
         if self._unload_timer is not None:

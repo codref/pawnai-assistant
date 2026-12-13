@@ -88,6 +88,9 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
 # Room noise Whisper turns into a "word" while the mic is open for a
 # follow-up: never worth sending to the agent ("ok" / "sì" are, so not here).
 _NOISE_WORDS = frozenset({"uh", "um", "umm", "mm", "mmm", "hm", "hmm", "ah", "eh", "ehm", "oh", "uhm"})
+# Whisper's stock lines on background audio. Real English too, but with the
+# mic open and no wake word they are far likelier noise than an answer.
+_FOLLOWUP_STOCK = frozenset({"thank you", "thank you very much", "thanks", "you", "bye", "bye bye"})
 
 
 def is_followup_noise(text: str) -> bool:
@@ -95,7 +98,19 @@ def is_followup_noise(text: str) -> bool:
     from pawn_assistant.commands.text import normalize
 
     words = normalize(text or "").split()
-    return not words or all(len(w) < 2 or w in _NOISE_WORDS for w in words)
+    if not words or all(len(w) < 2 or w in _NOISE_WORDS for w in words):
+        return True
+    return " ".join(words) in _FOLLOWUP_STOCK
+
+
+def followup_noise_reason(result: Any, min_lang_mass: float = 0.0) -> Optional[str]:
+    """Why a follow-up transcript is not the user talking to PAWN, or None."""
+    if is_followup_noise(getattr(result, "text", "")):
+        return "noise_words"
+    mass = getattr(result, "allowed_mass", None)
+    if min_lang_mass > 0 and mass is not None and mass < min_lang_mass:
+        return f"foreign_language(mass={mass:.2f})"
+    return None
 
 
 
@@ -123,6 +138,8 @@ class WakeLoop:
     # last follow-up transcript was dropped as noise (re-listen, no turn).
     _followup_deadline = 0.0
     _followup_noise = False
+    # Follow-up turns since the last wake word (see ``max_followup_turns``).
+    _followup_turns = 0
 
     def __init__(
         self,
@@ -844,6 +861,7 @@ class WakeLoop:
         return peak_db >= self.settings.energy_speech_db
 
     def _return_to_idle(self, *, debounce_ms: Optional[float] = None) -> None:
+        self._followup_turns = 0  # the next conversation starts from a wake word
         self._reset_turn(debounce_ms=debounce_ms)
         self._set_state(State.IDLE)
 
@@ -1330,8 +1348,13 @@ class WakeLoop:
                             "language_prob": round(float(getattr(result, "language_prob", 0.0) or 0.0), 3),
                         }
                     )
-                    if result.text and followup and is_followup_noise(result.text):
-                        logger.info("follow-up noise %r — still listening", result.text)
+                    noise_reason = (
+                        followup_noise_reason(result, float(getattr(self.settings, "followup_min_lang_mass", 0.0) or 0.0))
+                        if result.text and followup
+                        else None
+                    )
+                    if noise_reason is not None:
+                        logger.info("follow-up noise %r (%s) — still listening", result.text, noise_reason)
                         self._followup_noise = True
                         self._harvest_resolve("false_wake", reason="followup_noise")
                     elif result.text:
@@ -1518,6 +1541,15 @@ class WakeLoop:
                 return
             self._follow_up_listen(wait_ms=left_ms, beep=False)
             return
+        cap = int(getattr(getattr(self, "settings", None), "max_followup_turns", 0) or 0)
+        turns = int(getattr(self, "_followup_turns", 0)) + 1
+        if cap > 0 and turns > cap:
+            # Room noise can keep a conversation alive forever: make the user
+            # say the wake word again.
+            logger.info("conversation: %d follow-up turns without the wake word — back to idle", cap)
+            self._on_followup_timeout()
+            return
+        self._followup_turns = turns
         self._follow_up_listen()
 
     def _follow_up_listen(self, *, wait_ms: Optional[float] = None, beep: bool = True) -> None:
