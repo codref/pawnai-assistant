@@ -69,6 +69,12 @@ class Intent:
     # False = speak the canonical reply verbatim (the phrasing guard only
     # protects numbers/dates, not e.g. station names).
     phrase: bool = True
+    # The handler needs at least one of these slots ("hours", "minutes",
+    # "seconds" for a timer). With ``ask`` set, the router asks for it instead
+    # of running the handler, and the next sentence is the answer.
+    needs: tuple[str, ...] = ()
+    # (it, en) question when none of ``needs`` was said ("Per quanto tempo?").
+    ask: tuple[str, str] = ()
 
 
 def intent(
@@ -79,6 +85,8 @@ def intent(
     slots: Optional[dict[str, str]] = None,
     fewshot: tuple[tuple[str, dict[str, Any]], ...] = (),
     phrase: bool = True,
+    needs: tuple[str, ...] = (),
+    ask: tuple[str, str] = (),
 ) -> Callable[[Callable[..., str]], Callable[..., str]]:
     """Mark a ``Command`` method as the handler of intent ``name``."""
 
@@ -89,7 +97,14 @@ def intent(
         slots=dict(slots or {}),
         fewshot=tuple(fewshot),
         phrase=phrase,
+        needs=tuple(needs),
+        ask=tuple(ask),
     )
+    unknown = set(spec.needs) - set(spec.slots)
+    if unknown:
+        raise ValueError(f"intent {name}: needs {sorted(unknown)} are not slots")
+    if spec.ask and (len(spec.ask) != 2 or not spec.needs):
+        raise ValueError(f"intent {name}: ask must be (it, en) and comes with needs")
 
     def deco(fn: Callable[..., str]) -> Callable[..., str]:
         fn.__pawn_intent__ = spec  # type: ignore[attr-defined]
@@ -180,6 +195,11 @@ class Command:
     order: int = 100  # registry order (prompt / grammar / UI listing)
     # Words that make a generic "stop"/"annulla" target this command.
     cancel_words: tuple[str, ...] = ()
+    # Words that point at this command even when misheard (it + en; a trailing
+    # "*" matches a stem: "registra*"). Mid-conversation, an utterance with a
+    # cue goes to the intent model before the conversation gets it; one-word
+    # cues of 5+ letters also match words that sound alike ("taimer").
+    cues: tuple[str, ...] = ()
     # lang → intent → few-shot rows for reply phrasing.
     phrasing: dict[str, dict[str, tuple[Shot, ...]]] = {}
     # Widget files next to the plugin module, served at /plugins/<name>/<file>.
@@ -254,6 +274,12 @@ class Command:
         erases. A hit wins even while another command holds the floor.
         """
         return None
+
+    def recover_slots(self, intent: str, norm: str) -> dict[str, Any]:
+        """Slots of ``intent`` said somewhere in ``norm`` (normalised text),
+        when that is unambiguous. Used when the model left out a slot the
+        intent ``needs``, and to read the answer to the router's question."""
+        return {}
 
     def is_active(self) -> bool:
         """True while something is running that a generic 'stop' could end."""

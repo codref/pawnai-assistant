@@ -43,6 +43,8 @@ class ClockCommand(Command):
     title = "Clock"
     description = "Current time and today's date."
     order = 10
+    cues = ("che ore", "che ora", "orario", "che giorno", "che data", "data di oggi",
+            "what time", "what day", "todays date")
 
     phrasing = {
         "it": {

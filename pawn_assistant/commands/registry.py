@@ -29,7 +29,7 @@ from pawn_assistant.commands.base import (
     Shot,
     default_state_dir,
 )
-from pawn_assistant.commands.text import FastMatch
+from pawn_assistant.commands.text import FastMatch, cue_matches
 
 logger = logging.getLogger(__name__)
 
@@ -286,6 +286,24 @@ class CommandRegistry:
                 continue
             if hit is not None and hit.intent in self._handlers:
                 return hit
+        return None
+
+    def command_for(self, intent: str) -> Optional[Command]:
+        """The enabled command handling ``intent``."""
+        for cmd in self.commands():
+            if any(i.name == intent for i in cmd.intents()):
+                return cmd
+        return None
+
+    def cued_command(self, norm: str, exclude: Iterable[str] = ()) -> Optional[str]:
+        """The first enabled command outside ``exclude`` whose ``cues`` the
+        normalised text mentions, exactly first, then by sound; or None."""
+        skip = set(exclude)
+        cmds = [c for c in self.commands() if c.name not in skip and c.cues]
+        for by_sound in (False, True):
+            for cmd in cmds:
+                if any(cue_matches(norm, cue, by_sound=by_sound) for cue in cmd.cues):
+                    return cmd.name
         return None
 
     def fewshot_rows(self, intent: str, lang: str) -> tuple[Shot, ...]:

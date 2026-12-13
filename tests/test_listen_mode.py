@@ -89,8 +89,11 @@ def test_override_both_ways_and_reset_on_take_change():
 
     loop.set_wake_paused(True)  # forced pause, no take
     assert loop.wake_pause_reason == "user"
-    loop.set_recording(True)  # a new take drops the override but stays muted
-    assert loop.wake_override is None and loop.wake_pause_reason == "recording"
+    loop.set_recording(True)  # a new take keeps the user pause
+    assert loop.wake_override is True and loop.wake_pause_reason == "user"
+    loop.set_recording(False)  # ...and it survives the take's end
+    assert loop.wake_override is True and loop.wake_paused
+    loop.set_recording(True)
     loop.set_wake_paused(None)
     assert loop.wake_pause_reason == "recording"
 

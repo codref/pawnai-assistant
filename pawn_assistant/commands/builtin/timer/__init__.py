@@ -133,6 +133,11 @@ class TimerCommand(Command):
     description = "Countdown timers with a spoken alert and an on-screen countdown."
     order = 20
     cancel_words = ("timer", "conto alla rovescia", "countdown", "sveglia")
+    cues = (
+        "timer*", "sveglia", "svegliami", "countdown", "conto alla rovescia", "cronometro",
+        "avvisami tra", "avvisami fra", "ricordami tra", "ricordami fra",
+        "alarm", "count down", "wake me", "remind me in", "stopwatch",
+    )
 
     phrasing = {
         "it": {
@@ -170,6 +175,10 @@ class TimerCommand(Command):
                 return FastMatch("timer.set", duration, 1.0)
         return None
 
+    def recover_slots(self, intent: str, norm: str) -> dict[str, Any]:
+        # A duration needs its unit: "un timer" alone is not one.
+        return extract_duration(norm) if intent == "timer.set" else {}
+
     # -- handlers ----------------------------------------------------------
 
     @intent(
@@ -182,6 +191,8 @@ class TimerCommand(Command):
             ("tra un quarto d'ora avvisami", {"minutes": 15}),
             ("set a timer for 90 seconds", {"seconds": 90}),
         ),
+        needs=("hours", "minutes", "seconds"),
+        ask=("Per quanto tempo?", "For how long?"),
     )
     def set_timer(self, slots: dict[str, Any], ctx: CommandContext) -> str:
         seconds = (

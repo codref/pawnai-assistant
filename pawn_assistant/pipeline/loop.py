@@ -742,12 +742,14 @@ class WakeLoop:
         )
 
     def set_recording(self, manual: bool, ambient: bool = False) -> None:
-        """Recorder → loop. A take starting or stopping drops any override, so
-        every take mutes PAWN and its end brings it back."""
+        """Recorder → loop. A take starting or stopping drops a forced *listen*
+        override, so every take mutes PAWN; a user *pause* is kept, so PAWN
+        stays muted after the take ends too."""
         before = self.recording_active
         self._rec_manual, self._rec_ambient = bool(manual), bool(ambient)
         if self.recording_active != before:
-            self._listen_override = None
+            if self._listen_override is False:
+                self._listen_override = None
             self._next_status = 0.0
             logger.info("recording %s — listen mode follows it", "started" if self.recording_active else "ended")
 
@@ -1366,6 +1368,10 @@ class WakeLoop:
         if result.source == "floor":
             self._say_sentences(result.reply)
             return "floor"
+        if result.source == "ask":
+            # The router's question: said as written, never reworded.
+            self._say_sentences(result.reply)
+            return result.intent
         self._reply(result.intent, text, result.reply)
         return result.intent
 
@@ -1475,6 +1481,10 @@ class WakeLoop:
     def _floor_active(self) -> bool:
         return bool(self.router is not None and self.router.floor_owner() is not None)
 
+    def _awaiting_answer(self) -> bool:
+        """The router asked a question: the next sentence is its answer."""
+        return bool(self.router is not None and self.router.awaiting_answer())
+
     def _after_turn(self) -> None:
         """End of a spoken turn: keep the mic open while a command holds the floor."""
         typed, self._typed_turn, self._silent_turn = self._typed_turn, False, False
@@ -1497,7 +1507,7 @@ class WakeLoop:
             self._barge.clear()
             self._barge_listen()
             return
-        if not self._floor_active() or self._stop.is_set():
+        if not (self._floor_active() or self._awaiting_answer()) or self._stop.is_set():
             self._return_to_idle()
             return
         if noise:
@@ -1557,6 +1567,8 @@ class WakeLoop:
         """No reply in the follow-up window: let the floor holder decide."""
         owner = self.router.floor_owner() if self.router is not None else None
         logger.info("conversation follow-up timed out (owner=%s)", owner and owner.name)
+        if self.router is not None:
+            self.router.drop_question()
         if owner is not None:
             try:
                 owner.on_floor_timeout(self.ctx)

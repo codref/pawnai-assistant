@@ -6,6 +6,7 @@ knowledge here, so plugins can import it without cycles.
 
 from __future__ import annotations
 
+import difflib
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -102,3 +103,42 @@ def extract_duration(norm: str) -> dict[str, int]:
     if q:
         slots["minutes"] = slots.get("minutes", 0) + (45 if q.group(1) == "tre" else 15)
     return slots
+
+
+# ------------------------------------------------------------------ cues
+
+# A one-word cue this long or longer also matches words that only sound like
+# it ("taimer", "tai mer" → timer): shorter ones would match too much.
+MIN_SOUND_CUE = 5
+SOUNDS_LIKE = 0.8
+
+
+def similarity(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def cue_matches(norm: str, cue: str, *, by_sound: bool = True) -> bool:
+    """True when normalised ``norm`` mentions ``cue`` or, with ``by_sound``,
+    a word that sounds like it. A trailing ``*`` makes the cue a stem
+    ("registra*")."""
+    cue = cue.strip()
+    stem = cue.endswith("*")
+    words = normalize(cue.removesuffix("*"))
+    if not words or not norm:
+        return False
+    tail = "" if stem else r"(?: |$)"
+    if re.search(r"(?:^| )" + re.escape(words) + tail, norm):
+        return True
+    if not by_sound or " " in words or len(words) < MIN_SOUND_CUE:
+        return False
+    said = norm.split()
+    heard = said + [a + b for a, b in zip(said, said[1:])]
+    for w in heard:
+        if similarity(w, words) >= SOUNDS_LIKE:
+            return True
+        if stem and any(
+            len(w) > n and similarity(w[:n], words) >= SOUNDS_LIKE
+            for n in (len(words), len(words) + 1)
+        ):
+            return True
+    return False

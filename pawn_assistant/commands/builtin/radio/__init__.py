@@ -100,6 +100,7 @@ class RadioCommand(Command):
     description = "Live stations from TuneIn, played with mpv; ducks while PAWN listens."
     order = 30
     cancel_words = ("radio", "musica", "music")
+    cues = ("radio", "stazione", "sintonizza*", "station", "tune in")
 
     def __init__(self) -> None:
         super().__init__()

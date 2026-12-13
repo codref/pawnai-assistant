@@ -81,6 +81,7 @@ class RecorderCommand(Command):
     name = "recorder"
     title = "Recorder"
     description = "Session recording: start and stop takes, notes, screenshots."
+    cues = ("registra*", "record*")
     order = 80  # after the everyday intents: keeps their prompt neighbourhood unchanged
 
     def __init__(self) -> None:

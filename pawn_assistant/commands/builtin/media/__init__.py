@@ -122,6 +122,8 @@ class MediaCommand(Command):
     description = "Plays Pawn library audio (narrated articles, collections, music) streamed from pawn-server."
     order = 25  # before radio: "my music" / "collection …" are ours, stations stay radio's
     cancel_words = ("riproduzione", "playback", "articolo", "article", "brano", "track", "podcast", "collezione")
+    cues = ("riproduzione", "riproduci", "brano", "canzone", "collezione", "playlist", "in pausa",
+            "playback", "track", "song", "collection", "pause")
 
     def __init__(self) -> None:
         super().__init__()

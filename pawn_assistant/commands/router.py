@@ -4,17 +4,28 @@ What still matches no command walks the reply chain (``brain.chain``):
 ``pawn`` (pawn-server, through the pawn command) and/or ``local`` (a brief
 answer from the local LLM), in the user's order. The first backend that is
 available and answers wins; local commands never reach the server.
+
+Mid-conversation, an utterance that mentions (or sounds like) another
+command's ``cues`` ("metti un taimer") goes to the intent model before the
+conversation gets it; only a pick of a local command runs.
+
+Questions: a command whose ``needs`` slots were not said, and cannot be found
+in the sentence, is asked about (``Intent.ask``: "Per quanto tempo?"). The
+next utterance, within :data:`ANSWER_S`, completes it unless it is a command
+of its own or does not fit; "lascia perdere" drops only the question.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol, Sequence
 
-from pawn_assistant.commands.base import UNKNOWN, Command, CommandContext
+from pawn_assistant.commands.base import SLOT_INT, UNKNOWN, Command, CommandContext, Intent
 from pawn_assistant.commands.fastpath import FastPath
+from pawn_assistant.commands.numbers import number_pattern, parse_number
 from pawn_assistant.commands.registry import CommandRegistry
 from pawn_assistant.commands.text import normalize, strip_fillers
 
@@ -27,6 +38,27 @@ logger = logging.getLogger(__name__)
 FLOOR_ASIDE_MAX_WORDS = 5
 # Small talk is part of the conversation, never a local aside.
 FLOOR_NEVER_ASIDE = frozenset({UNKNOWN, "greeting"})
+
+# How long a question waits for its answer.
+ANSWER_S = 30.0
+# Answers that drop the question and nothing else.
+_DROP_QUESTION = frozenset({
+    "lascia perdere", "lascia stare", "niente", "non importa", "annulla", "no", "no grazie",
+    "never mind", "nevermind", "forget it", "cancel", "no thanks", "nothing",
+})
+_NUMBER_RE = re.compile(rf"\b({number_pattern()})\b")
+# Longest free-text answer taken as a string slot.
+_MAX_STR_ANSWER = 40
+
+
+@dataclass
+class _Question:
+    """A command waiting for one of its ``needs`` slots."""
+
+    intent: str
+    slots: dict[str, Any]
+    source: str
+    until: float
 
 
 class IntentParser(Protocol):
@@ -41,7 +73,7 @@ class CommandResult:
     intent: str
     slots: dict[str, Any] = field(default_factory=dict)
     reply: str = ""
-    source: str = "fastpath"  # fastpath | llm | none | floor | pawn | local
+    source: str = "fastpath"  # fastpath | llm | none | floor | pawn | local | ask | answer
     parse_ms: float = 0.0
     score: Optional[float] = None
     # Reply-chain backends passed over ("pawn: unreachable").
@@ -67,6 +99,7 @@ class CommandRouter:
         registry: Optional[CommandRegistry] = None,
         chain: Sequence[str] = (),
         local_reply: Optional[Callable[[str, str], Optional[str]]] = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.ctx = ctx or CommandContext()
         if registry is None:
@@ -78,6 +111,81 @@ class CommandRouter:
         self.fastpath = FastPath(registry, min_ratio=fastpath_ratio)
         self.chain = [str(c).strip().lower() for c in chain if str(c).strip()]
         self.local_reply = local_reply
+        self.clock = clock
+        self._question: Optional[_Question] = None
+
+    # ------------------------------------------------------------ questions
+
+    def awaiting_answer(self) -> bool:
+        """A question is open: the loop keeps the mic open for the answer."""
+        q = self._question
+        return q is not None and self.clock() <= q.until
+
+    def drop_question(self) -> None:
+        self._question = None
+
+    def _recover(self, intent: str, norm: str) -> dict[str, Any]:
+        cmd = self.registry.command_for(intent)
+        if cmd is None or not norm:
+            return {}
+        try:
+            found = cmd.recover_slots(intent, norm) or {}
+        except Exception:  # noqa: BLE001
+            logger.exception("command %s recover_slots failed", cmd.name)
+            return {}
+        return {k: v for k, v in found.items() if _said(v)}
+
+    @staticmethod
+    def _plain_answer(spec: Intent, norm: str) -> dict[str, Any]:
+        """The answer as the value of the one slot asked about, when its type says how."""
+        if len(spec.needs) != 1 or not norm:
+            return {}
+        slot = spec.needs[0]
+        if spec.slots.get(slot) == SLOT_INT:
+            m = _NUMBER_RE.search(norm)
+            value = parse_number(m.group(1)) if m else None
+            return {slot: value} if value else {}
+        return {slot: norm} if len(norm) <= _MAX_STR_ANSWER else {}
+
+    def _question_for(self, result: CommandResult) -> Optional[str]:
+        """Before running ``result``: fill a missing ``needs`` slot from the
+        sentence, or ask for it. Returns the question, or None to run."""
+        spec = self.registry.intent(result.intent)
+        if spec is None or not spec.needs or any(_said(result.slots.get(s)) for s in spec.needs):
+            return None
+        found = self._recover(result.intent, strip_fillers(normalize(result.text)))
+        if found:
+            logger.info("%s: %s taken from the words", result.intent, found)
+            result.slots.update(found)
+            return None
+        if not spec.ask:
+            return None
+        self._question = _Question(result.intent, dict(result.slots), result.source, self.clock() + ANSWER_S)
+        return self.ctx.t(*spec.ask)
+
+    def _answer(self, text: str) -> Optional[CommandResult]:
+        """``text`` as the answer to the open question; None = route it."""
+        q, self._question = self._question, None
+        if q is None or self.clock() > q.until:
+            return None
+        norm = strip_fillers(normalize(text))
+        fast = self.registry.raw_match(text) or self.fastpath.match(text)
+        exact = fast is not None and (fast.score or 0.0) >= 1.0
+        if norm in _DROP_QUESTION or (exact and fast.intent == "cancel"):  # type: ignore[union-attr]
+            return CommandResult(
+                text=text, intent=q.intent, source="answer",
+                reply=self.ctx.t("Va bene, lascio stare.", "OK, never mind."),
+            )
+        if exact:
+            return None  # a command of its own
+        spec = self.registry.intent(q.intent)
+        if spec is None or self.registry.handler_for(q.intent) is None:
+            return None
+        found = self._recover(q.intent, norm) or self._plain_answer(spec, norm)
+        if not found:
+            logger.info("question for %s dropped: %r does not answer it", q.intent, text)
+            return None
+        return CommandResult(text=text, intent=q.intent, slots={**q.slots, **found}, source="answer")
 
     # ------------------------------------------------------------------ chain
 
@@ -222,11 +330,41 @@ class CommandRouter:
             score=fast.score,
         )
 
+    def _cued_model(self, text: str, owner: Command) -> Optional[CommandResult]:
+        """Mid-conversation: an utterance with another command's cue goes to
+        the intent model; only its pick of a local command counts."""
+        if self.llm is None:
+            return None
+        norm = strip_fillers(normalize(text))
+        cue = self.registry.cued_command(norm, exclude={owner.name})
+        if cue is None:
+            return None
+        t0 = time.perf_counter()
+        try:
+            parsed = self.llm.parse(text)
+            intent, slots = parsed.intent, dict(parsed.slots or {})
+        except Exception:  # noqa: BLE001
+            logger.exception("intent LLM failed on a cued utterance")
+            return None
+        ms = (time.perf_counter() - t0) * 1000.0
+        own = {i.name for i in owner.intents()}
+        target = self.registry.command_for(intent)
+        if intent in FLOOR_NEVER_ASIDE or intent == "cancel" or intent in own or target is None or target is owner:
+            logger.info("cue %s in %r: model picked %s (%.0f ms) — left to %s", cue, text, intent, ms, owner.name)
+            return None
+        logger.info("cue %s in %r: model picked %s (%.0f ms)", cue, text, intent, ms)
+        return CommandResult(text=text, intent=intent, slots=slots, source="llm", parse_ms=ms)
+
     def handle(self, text: str) -> CommandResult:
         owner = self.floor_owner()
         aside_of: Optional[Command] = None
+        answered = self._answer(text) if text.strip() else None
+        if answered is not None:
+            if owner is not None and self.ctx.floor == owner.name:
+                aside_of = owner
+            return self._finish(answered, text, aside_of, run=not answered.reply)
         if owner is not None:
-            routed = self._classify_floor(text, owner)
+            routed = self._classify_floor(text, owner) or self._cued_model(text, owner)
             if routed is None:
                 return self._handle_floor(text, owner)
             result = routed
@@ -242,19 +380,28 @@ class CommandRouter:
                         text, answered.source, answered.parse_ms, answered.skipped, answered.reply,
                     )
                     return answered
-        handler = self.registry.handler_for(result.intent)
-        if handler is None:  # disabled meanwhile, or a stale LLM answer
+        return self._finish(result, text, aside_of)
+
+    def _finish(
+        self, result: CommandResult, text: str, aside_of: Optional[Command], *, run: bool = True
+    ) -> CommandResult:
+        """Ask for a missing detail, or run the handler; then tell the floor owner."""
+        if self.registry.handler_for(result.intent) is None:  # disabled meanwhile, or a stale LLM answer
             result.intent, result.slots = UNKNOWN, {}
-            handler = self.registry.handler_for(UNKNOWN)
-        assert handler is not None
         self.ctx.utterance = text
         self.ctx.norm = strip_fillers(normalize(text))
-        try:
-            result.reply = handler(result.slots, self.ctx)
-        except Exception:  # noqa: BLE001
-            logger.exception("handler %s failed", result.intent)
-            fallback = self.registry.handler_for(UNKNOWN)
-            result.reply = fallback({}, self.ctx) if fallback else ""
+        question = self._question_for(result) if run else None
+        if question is not None:
+            result.reply, result.source = question, "ask"
+        elif run:
+            handler = self.registry.handler_for(result.intent)
+            assert handler is not None
+            try:
+                result.reply = handler(result.slots, self.ctx)
+            except Exception:  # noqa: BLE001
+                logger.exception("handler %s failed", result.intent)
+                fallback = self.registry.handler_for(UNKNOWN)
+                result.reply = fallback({}, self.ctx) if fallback else ""
         if aside_of is not None and self.ctx.floor == aside_of.name:
             self._aside(aside_of, text, result.reply, result.intent)
         logger.info(
@@ -292,3 +439,8 @@ class CommandRouter:
         result.parse_ms = (time.perf_counter() - t0) * 1000.0
         logger.info("floor %s %r → %r (%.0f ms)", owner.name, text, result.reply, result.parse_ms)
         return result
+
+
+def _said(value: Any) -> bool:
+    """A slot value that says something (0, "" and None do not)."""
+    return value is not None and value != "" and value != 0
