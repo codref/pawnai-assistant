@@ -28,6 +28,8 @@ class RemoteHub:
         self.breaker = CircuitBreaker()
         self.gate = self._gate("")  # server-wide: warm-up, "is the server up"
         self.gates = {role: self._gate(role) for role in ("llm", "tts", "asr")}
+        # The default language's reply voice (set by make_tts), sent with warm-ups.
+        self.warm_voice = cfg.remote_voice
 
     def _gate(self, role: str) -> RemoteGate:
         return RemoteGate(
@@ -63,7 +65,8 @@ class RemoteHub:
 
         def _run() -> None:
             try:
-                self.client.warm(parts, models=models, asr_model=self.cfg.asr_model)
+                extra = {"voice": self.warm_voice} if self.warm_voice and "tts" in parts else {}
+                self.client.warm(parts, models=models, asr_model=self.cfg.asr_model, **extra)
             except EdgeError as exc:
                 self.gate.failed(exc)
 
@@ -140,6 +143,8 @@ def make_tts(settings: Any, hub: RemoteHub | None = None, **overrides: Any) -> A
         return _local()
     from pawn_assistant.backends.audio import FallbackTTS, RemoteTTS, _Local
 
+    if langs.explicit:
+        hub.warm_voice = langs.remote_voice(langs.default) or hub.cfg.remote_voice
     speed = 1.0 / float(settings.tts_length_scale or 1.0)
     backends = [
         RemoteTTS(

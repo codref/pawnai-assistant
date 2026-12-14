@@ -48,6 +48,7 @@ _HALLUCINATIONS = frozenset(
         "sottotitoli creati dalla comunità amara.org",
         "sottotitoli e review a cura di qtss",
         "sottotitoli a cura di qtss",
+        "sottotitoli e revisione a cura di qtss",
         "thanks for watching",
         "thanks for watching!",
         "thank you for watching",

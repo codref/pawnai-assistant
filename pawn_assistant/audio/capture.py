@@ -579,6 +579,19 @@ class AudioCapture:
             self._utt_native = []
             return audio, self._stream_rate
 
+    def cut_utt_record(self) -> tuple[np.ndarray, int]:
+        """Hand back the utterance so far and keep recording, with no gap.
+
+        Parking mode cuts one chunk after another out of a single take; a
+        stop + start pair would lose whatever the callback delivered between.
+        """
+        with self._cond:
+            chunks, self._utt_native = self._utt_native, []
+            self._utt_recording = True
+        if not chunks:
+            return np.zeros(0, dtype=np.float32), self._stream_rate
+        return np.concatenate(chunks), self._stream_rate
+
     @property
     def queue_depth(self) -> int:
         with self._cond:

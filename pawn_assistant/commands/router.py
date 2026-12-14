@@ -9,6 +9,17 @@ Mid-conversation, an utterance that mentions (or sounds like) another
 command's ``cues`` ("metti un taimer") goes to the intent model before the
 conversation gets it; only a pick of a local command runs.
 
+Length decides the role (``command_max_words``): only a short utterance can
+be a command. A longer one is content — for the floor holder, else the reply
+chain — and is never shown to the intent model, so a 40-second monologue that
+mentions "timer" or "conversazione" is not turned into that command. Two
+explicit exceptions: a raw match ("nota: …", dictation is long by nature) and
+an *opener* — a command phrase at the start of the utterance ("facciamo una
+conversazione, vorrei capire…") that runs its intent with the rest of the
+utterance as its ``content`` slot.
+
+Each result carries the ``rule`` that decided it (the turn journal logs it).
+
 Questions: a command whose ``needs`` slots were not said, and cannot be found
 in the sentence, is asked about (``Intent.ask``: "Per quanto tempo?"). The
 next utterance, within :data:`ANSWER_S`, completes it unless it is a command
@@ -38,6 +49,9 @@ logger = logging.getLogger(__name__)
 FLOOR_ASIDE_MAX_WORDS = 5
 # Small talk is part of the conversation, never a local aside.
 FLOOR_NEVER_ASIDE = frozenset({UNKNOWN, "greeting"})
+
+# Longer than this (normalised words) is content, never a command.
+COMMAND_MAX_WORDS = 12
 
 # How long a question waits for its answer.
 ANSWER_S = 30.0
@@ -78,6 +92,9 @@ class CommandResult:
     score: Optional[float] = None
     # Reply-chain backends passed over ("pawn: unreachable").
     skipped: list[str] = field(default_factory=list)
+    # Which routing rule decided: short-command, llm, long-content, opener+content,
+    # raw, answer, floor, floor-own, aside, cued-llm, chain, none.
+    rule: str = ""
 
     def as_event(self) -> dict[str, Any]:
         return {
@@ -86,6 +103,7 @@ class CommandResult:
             "intent": self.intent,
             "slots": self.slots,
             "source": self.source,
+            "rule": self.rule,
             "parse_ms": round(self.parse_ms, 1),
         }
 
@@ -100,8 +118,10 @@ class CommandRouter:
         chain: Sequence[str] = (),
         local_reply: Optional[Callable[[str, str], Optional[str]]] = None,
         clock: Callable[[], float] = time.monotonic,
+        command_max_words: int = COMMAND_MAX_WORDS,
     ) -> None:
         self.ctx = ctx or CommandContext()
+        self.command_max_words = int(command_max_words)
         if registry is None:
             registry = self.ctx.registry or CommandRegistry(entry_points=False)
         self.registry = registry
@@ -244,11 +264,12 @@ class CommandRouter:
                 source="fastpath",
                 parse_ms=(time.perf_counter() - t0) * 1000.0,
                 score=fast.score,
+                rule="short-command",
             )
         if self.llm is None:
             return CommandResult(
                 text=text, intent=UNKNOWN, source="none",
-                parse_ms=(time.perf_counter() - t0) * 1000.0,
+                parse_ms=(time.perf_counter() - t0) * 1000.0, rule="none",
             )
         try:
             parsed = self.llm.parse(text)
@@ -262,6 +283,7 @@ class CommandRouter:
             slots=slots,
             source="llm",
             parse_ms=(time.perf_counter() - t0) * 1000.0,
+            rule="llm",
         )
 
     def floor_owner(self) -> Optional[Command]:
@@ -298,6 +320,7 @@ class CommandRouter:
                 source="fastpath",
                 parse_ms=(time.perf_counter() - t0) * 1000.0,
                 score=raw.score,
+                rule="raw",
             )
         fast = None
         try:
@@ -328,6 +351,7 @@ class CommandRouter:
             source="fastpath",
             parse_ms=(time.perf_counter() - t0) * 1000.0,
             score=fast.score,
+            rule="cancel" if exact_cancel else "floor-own",
         )
 
     def _cued_model(self, text: str, owner: Command) -> Optional[CommandResult]:
@@ -353,13 +377,22 @@ class CommandRouter:
             logger.info("cue %s in %r: model picked %s (%.0f ms) — left to %s", cue, text, intent, ms, owner.name)
             return None
         logger.info("cue %s in %r: model picked %s (%.0f ms)", cue, text, intent, ms)
-        return CommandResult(text=text, intent=intent, slots=slots, source="llm", parse_ms=ms)
+        return CommandResult(text=text, intent=intent, slots=slots, source="llm", parse_ms=ms, rule="cued-llm")
+
+    def is_long(self, text: str) -> bool:
+        """Too long to be a command: content for the conversation."""
+        if self.command_max_words <= 0:
+            return False
+        return len(strip_fillers(normalize(text)).split()) > self.command_max_words
 
     def handle(self, text: str) -> CommandResult:
         owner = self.floor_owner()
+        if text.strip() and self.is_long(text):
+            return self._handle_long(text, owner)
         aside_of: Optional[Command] = None
         answered = self._answer(text) if text.strip() else None
         if answered is not None:
+            answered.rule = "answer"
             if owner is not None and self.ctx.floor == owner.name:
                 aside_of = owner
             return self._finish(answered, text, aside_of, run=not answered.reply)
@@ -370,17 +403,78 @@ class CommandRouter:
             result = routed
             if result.intent not in {i.name for i in owner.intents()} and result.intent != "cancel":
                 aside_of = owner  # a local command mid-conversation: the floor stays
+                if result.rule == "floor-own":
+                    result.rule = "aside"
         else:
             result = self.classify(text)
             if result.intent == UNKNOWN and self.chain:
                 answered = self._chain_reply(text)
                 if answered is not None:
+                    answered.rule = "chain"
                     logger.info(
                         "command %r → chain %s (%.0f ms, skipped %s) → %r",
                         text, answered.source, answered.parse_ms, answered.skipped, answered.reply,
                     )
                     return answered
         return self._finish(result, text, aside_of)
+
+    def _handle_long(self, text: str, owner: Optional[Command]) -> CommandResult:
+        """A long utterance: content, unless it is a raw command or starts with an opener."""
+        t0 = time.perf_counter()
+        if self._question is not None:
+            logger.info("question for %s dropped: a long utterance is not its answer", self._question.intent)
+            self._question = None
+        raw = self.registry.raw_match(text)
+        if raw is not None:
+            result = CommandResult(
+                text=text, intent=raw.intent, slots=raw.slots, source="fastpath",
+                parse_ms=(time.perf_counter() - t0) * 1000.0, score=raw.score, rule="raw",
+            )
+            aside_of = owner if owner is not None and raw.intent not in {i.name for i in owner.intents()} else None
+            return self._finish(result, text, aside_of)
+        opened = self.registry.opener(strip_fillers(normalize(text)), text)
+        if opened is not None:
+            result = CommandResult(
+                text=text, intent=opened.intent, slots=opened.slots, source="fastpath",
+                parse_ms=(time.perf_counter() - t0) * 1000.0, score=opened.score, rule="opener+content",
+            )
+            logger.info("long utterance opens %s with %d chars of content",
+                        opened.intent, len(str(opened.slots.get("content") or "")))
+            aside_of = None
+            if owner is not None and opened.intent not in {i.name for i in owner.intents()}:
+                aside_of = owner
+            return self._finish(result, text, aside_of)
+        logger.info("long utterance (%d words): content, not a command", len(strip_fillers(normalize(text)).split()))
+        if owner is not None:
+            result = self._handle_floor(text, owner)
+            if result.rule in ("", "floor"):
+                result.rule = "long-content"
+            return result
+        if self.chain:
+            answered = self._chain_reply(text)
+            if answered is not None:
+                answered.rule = "long-content"
+                logger.info(
+                    "long %r → chain %s (%.0f ms, skipped %s) → %r",
+                    text, answered.source, answered.parse_ms, answered.skipped, answered.reply,
+                )
+                return answered
+        result = CommandResult(
+            text=text, intent=UNKNOWN, source="none",
+            parse_ms=(time.perf_counter() - t0) * 1000.0, rule="long-content",
+        )
+        return self._finish(result, text, None)
+
+    def handle_floor(self, text: str) -> CommandResult:
+        """Hand ``text`` to the floor holder as is: no intent matching.
+
+        For text the holder itself collected (a parked buffer): a long
+        dictation that happens to contain "ho finito" or "timer" must not end
+        the conversation or start a timer."""
+        owner = self.floor_owner()
+        if owner is None:
+            return self.handle(text)
+        return self._handle_floor(text, owner)
 
     def _finish(
         self, result: CommandResult, text: str, aside_of: Optional[Command], *, run: bool = True
@@ -419,7 +513,7 @@ class CommandRouter:
     def _handle_floor(self, text: str, owner: Command) -> CommandResult:
         self.ctx.utterance = text
         self.ctx.norm = strip_fillers(normalize(text))
-        result = CommandResult(text=text, intent=f"{owner.name}.converse", source="floor")
+        result = CommandResult(text=text, intent=f"{owner.name}.converse", source="floor", rule="floor")
         t0 = time.perf_counter()
         try:
             reply = owner.try_converse(text, self.ctx)

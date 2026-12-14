@@ -41,6 +41,7 @@ from pawn_assistant.pipeline.streaming_asr import (
     ZipformerASR,
     resolve_model_files,
 )
+from pawn_assistant.pipeline.journal import TurnJournal
 from pawn_assistant.pipeline.vad import SileroVAD
 from pawn_assistant.pipeline.wake import WakeDetector
 from pawn_assistant.wake_train.harvest import WakeHarvester, resolve_harvest_root
@@ -84,6 +85,8 @@ def _dbfs(samples: np.ndarray) -> tuple[float, float]:
 
 # States in which the mic is ignored (worker thread owns the turn).
 _BUSY_STATES = (State.BUSY, State.THINK, State.SPEAK)
+# Overflow safety net: one turn never runs past this, however long the talk.
+MAX_OVERFLOW_S = 300.0
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
 # Room noise Whisper turns into a "word" while the mic is open for a
 # follow-up: never worth sending to the agent ("ok" / "sì" are, so not here).
@@ -136,10 +139,25 @@ class WakeLoop:
     _typed_turn = False
     # Follow-up listen: when its window closes (monotonic s), and whether the
     # last follow-up transcript was dropped as noise (re-listen, no turn).
+    _followup = False
     _followup_deadline = 0.0
     _followup_noise = False
     # Follow-up turns since the last wake word (see ``max_followup_turns``).
     _followup_turns = 0
+    # Parking (``Command.parking``): chunks queued for background ASR, the
+    # text the floor holder asked to route once they land, and whether the
+    # next chunk still carries the follow-up beep at its head.
+    _park_queue: "Optional[queue.Queue[Optional[tuple[np.ndarray, Optional[list[str]]]]]]" = None
+    _park_thread: Optional[threading.Thread] = None
+    _park_pending = 0
+    _park_release: Optional[str] = None
+    _park_head = False
+    journal: Optional[TurnJournal] = None
+    # Overflow: an utterance that outlasts the length cap is cut into chunks
+    # (same background ASR) and sent as one turn when the speaker pauses.
+    _overflow = False
+    _overflow_since = 0.0
+    _overflow_texts: Optional[list[str]] = None
 
     def __init__(
         self,
@@ -213,6 +231,7 @@ class WakeLoop:
                 fastpath_ratio=settings.intent_fastpath_ratio,
                 registry=self.commands,
                 chain=settings.chain(),
+                command_max_words=settings.command_max_words,
                 local_reply=LocalReplier(self.llm, dialog=self.ctx.dialog),
             )
             llm = self.llm
@@ -540,6 +559,8 @@ class WakeLoop:
 
     def stop(self) -> None:
         self._stop.set()
+        if self._park_queue is not None:
+            self._park_queue.put(None)
         if self._thread:
             self._thread.join(timeout=3.0)
             self._thread = None
@@ -638,6 +659,9 @@ class WakeLoop:
             commands.on_state(state.value)  # e.g. radio ducking; hooks must not block
 
     def _emit_event(self, payload: dict[str, Any]) -> None:
+        journal = getattr(self, "journal", None)
+        if journal is not None:
+            journal.observe(payload)
         try:
             self.on_event(payload)
         except Exception:  # noqa: BLE001
@@ -862,6 +886,7 @@ class WakeLoop:
 
     def _return_to_idle(self, *, debounce_ms: Optional[float] = None) -> None:
         self._followup_turns = 0  # the next conversation starts from a wake word
+        self._park_release = None
         self._reset_turn(debounce_ms=debounce_ms)
         self._set_state(State.IDLE)
 
@@ -877,6 +902,7 @@ class WakeLoop:
         self._listen_since = 0.0
         self._vad_prob = 0.0
         self._wake_score = 0.0
+        self._overflow = False
         self.capture.stop_utt_record()  # discard any in-flight native buffer
         self._stream_cancel()
         self.capture.drain()
@@ -987,10 +1013,19 @@ class WakeLoop:
             self._speech_total_ms = 0.0
             self._heard_speech = False
             self._listen_since = time.monotonic()
+            self._park_head = True  # this listen opened with a beep
             self._stream_begin()
             return
 
         if self._state in (State.LISTEN, State.HOLD):
+            if (
+                self._park_release is not None
+                and self._followup
+                and not self._heard_speech
+                and not self._park_busy()
+            ):
+                self._release_park()
+                return
             armed = (
                 time.monotonic() - self._listen_since
                 >= self.settings.post_wake_arm_ms / 1000.0
@@ -1031,6 +1066,8 @@ class WakeLoop:
                 self._set_state(State.LISTEN)
 
             if not self._heard_speech and utterance_ms >= self._listen_wait_ms:
+                if self._followup and self._park_busy():
+                    return  # parked chunks still transcribing: the pause counts once they land
                 if self._followup:
                     self._on_followup_timeout()
                     return
@@ -1070,8 +1107,14 @@ class WakeLoop:
                 and self._speech_total_ms >= self.settings.min_speech_ms
                 and self._silence_ms >= self._silence_end_ms()
             )
-            if can_end or utterance_ms >= self.settings.max_utterance_ms:
-                self._begin_transcribe()
+            if can_end or utterance_ms >= self._max_utterance_ms():
+                if self._parked_listen():
+                    self._park_chunk()
+                elif self._overflow or (not can_end and self._heard_speech):
+                    # Still talking at the cap: never cut them off, chunk it.
+                    self._overflow_chunk(final=can_end)
+                else:
+                    self._begin_transcribe()
             return
 
         self._wake_score = 0.0
@@ -1133,8 +1176,8 @@ class WakeLoop:
 
     def _stream_begin(self) -> None:
         self._streaming = False
-        if self.stream_asr is None:
-            return
+        if self.stream_asr is None or self._parked_listen():
+            return  # parked chunks decode in the background, no partials
         try:
             self.stream_asr.begin()
         except Exception as exc:  # noqa: BLE001
@@ -1167,8 +1210,14 @@ class WakeLoop:
         if getattr(self, "_streaming", False) and self.stream_asr is not None:
             override = self.stream_asr.cfg.silence_end_ms
             if override:
-                return float(override)
-        return float(self.settings.silence_end_ms)
+                base = float(override)
+            else:
+                base = float(self.settings.silence_end_ms)
+        else:
+            base = float(self.settings.silence_end_ms)
+        if self._long_turn():
+            return max(base, float(self.settings.silence_end_long_ms))
+        return base
 
     def _transcribe(self, audio: np.ndarray, streamed: bool) -> tuple[Any, str]:
         """Final transcript: the stream's result, else Whisper on the same audio."""
@@ -1356,12 +1405,14 @@ class WakeLoop:
                     if noise_reason is not None:
                         logger.info("follow-up noise %r (%s) — still listening", result.text, noise_reason)
                         self._followup_noise = True
+                        self._journal_end(f"dropped as noise ({noise_reason})")
                         self._harvest_resolve("false_wake", reason="followup_noise")
                     elif result.text:
                         intent = self._run_command(result.text)
                         label = "unsure" if intent == "unknown" else "confirmed"
                         self._harvest_resolve(label, text=result.text, intent=intent)
                     else:
+                        self._journal_end("empty transcript")
                         self._harvest_resolve("false_wake", reason="empty_transcript")
             except Exception as exc:  # noqa: BLE001
                 logger.exception("ASR failed")
@@ -1407,7 +1458,9 @@ class WakeLoop:
         """
         lang = self._lang()
         if self.phraser is None or not self.phraser.applies(intent) or not canonical:
-            self._say(canonical, kind=kind, lang=_text_lang(canonical, lang))
+            # Sentence by sentence: a long answer (pawn's, via an opener)
+            # starts playing after its first sentence is synthesized.
+            self._say_sentences(canonical, kind=kind, lang=_text_lang(canonical, lang))
             return
         self._set_state(State.SPEAK)
         stats = PhraseStats()
@@ -1489,7 +1542,7 @@ class WakeLoop:
             self._emit_event(payload)
             self._emit_event({"type": "event", "name": "fault", "message": f"TTS: {exc}"})
 
-    def _say_sentences(self, text: str, *, kind: str = "reply") -> None:
+    def _say_sentences(self, text: str, *, kind: str = "reply", lang: Optional[str] = None) -> None:
         """Speak a remote (already concise) answer one sentence at a time."""
         parts = [p for p in _SENTENCE_SPLIT.split((text or "").strip()) if p.strip()]
         spoken: list[str] = []
@@ -1497,19 +1550,277 @@ class WakeLoop:
             if self._barged():
                 break
             spoken.append(part.strip())
-            self._say(part.strip(), kind=kind, full=" ".join(spoken), seq=len(spoken) - 1)
+            self._say(part.strip(), kind=kind, full=" ".join(spoken), seq=len(spoken) - 1, lang=lang)
 
     # ------------------------------------------------------------ conversation
 
+    def _long_turn(self) -> bool:
+        """Someone is talking (conversation, or past long_speech_ms), not issuing a command."""
+        if float(getattr(self, "_speech_total_ms", 0.0)) >= self.settings.long_speech_ms:
+            return True
+        return self._floor_active()
+
+    def _max_utterance_ms(self) -> float:
+        base = float(self.settings.max_utterance_ms)
+        if self._long_turn():
+            return max(base, float(self.settings.max_utterance_long_ms))
+        return base
+
+    # ------------------------------------------------------------------ parking
+
+    def _parking_active(self) -> bool:
+        router = getattr(self, "router", None)
+        owner = router.floor_owner() if router is not None else None
+        if owner is None:
+            return False
+        try:
+            return bool(owner.parking(self.ctx))
+        except Exception:  # noqa: BLE001
+            logger.exception("%s.parking failed", owner.name)
+            return False
+
+    def _parked_listen(self) -> bool:
+        """This follow-up listen parks its speech (or finishes parking it)."""
+        if not self._followup:
+            return False
+        return self._park_release is not None or self._parking_active()
+
+    def _park_busy(self) -> bool:
+        return self._park_pending > 0
+
+    def _park_chunk(self, sink: Optional[list[str]] = None) -> None:
+        """Audio thread: cut this chunk off, queue its ASR, keep listening.
+
+        ``sink``: an overflow turn's text list (the chunk's text is appended
+        there) instead of the floor holder's ``on_parked``.
+        """
+        sr = self.settings.sample_rate
+        native, rate = self.capture.cut_utt_record()
+        if native.size > 0:
+            audio = resample_mono(native, rate, sr)
+        elif self._utterance:
+            audio = np.concatenate(self._utterance)
+        else:
+            audio = np.zeros(0, dtype=np.float32)
+        # Tail: half the trailing silence (the rest pads the last word).
+        trim = int(sr * (self._silence_ms / 1000.0) * 0.5)
+        if trim > 0 and audio.size > trim:
+            audio = audio[:-trim]
+        # Head: only the first chunk after the follow-up beep carries it.
+        if self._park_head:
+            head = int(sr * self.settings.head_trim_ms / 1000.0)
+            if head > 0 and audio.size > head + int(sr * 0.3):
+                audio = audio[head:]
+        self._park_head = False
+        if self.debug is not None:
+            self.debug.save("park", audio, meta=f"samples={audio.size} dur_s={audio.size / float(sr):.2f}")
+
+        # Next chunk starts right here: no drain, no beep, VAD state kept.
+        self._utterance = []
+        self._silence_ms = 0.0
+        self._speech_run_ms = 0.0
+        self._speech_total_ms = 0.0
+        self._heard_speech = False
+        self._listen_since = time.monotonic() - self.settings.post_wake_arm_ms / 1000.0
+        self._listen_wait_ms = max(1000.0, float(self.ctx.floor_listen_ms))
+        self._followup_deadline = time.monotonic() + self._listen_wait_ms / 1000.0
+        self._set_state(State.LISTEN)
+
+        if audio.size < sr * 0.15:
+            return
+        if self._park_queue is None:
+            self._park_queue = queue.Queue()
+        if self._park_thread is None or not self._park_thread.is_alive():
+            self._park_thread = threading.Thread(target=self._park_worker, name="pawn-park", daemon=True)
+            self._park_thread.start()
+        with self._lock:
+            self._park_pending += 1
+        self._park_queue.put((audio, sink))
+
+    def _park_worker(self) -> None:
+        assert self._park_queue is not None
+        while True:
+            item = self._park_queue.get()
+            if item is None:
+                return
+            audio, sink = item
+            try:
+                if sink is not None:
+                    self._overflow_transcribe(audio, sink)
+                else:
+                    self._park_transcribe(audio)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("parked chunk failed")
+                self._emit_event({"type": "event", "name": "fault", "message": f"ASR: {exc}"})
+            finally:
+                with self._lock:
+                    self._park_pending -= 1
+
+    def _park_transcribe(self, audio: np.ndarray) -> None:
+        """Park worker: one chunk → text → the floor holder's ``on_parked``."""
+        result, engine = self._transcribe(audio, False)
+        text = (result.text or "").strip()
+        lang = self._turn_language(result) if text else self._lang()
+        self._emit_event(
+            {
+                "type": "event",
+                "name": "transcript",
+                "text": text,
+                "duration_ms": round(result.duration_ms, 1),
+                "infer_ms": round(result.infer_ms, 1),
+                "rtf": round(result.rtf, 3),
+                "engine": engine,
+                "language": lang,
+                "parked": True,
+            }
+        )
+        if not text:
+            return
+        min_mass = float(getattr(self.settings, "followup_min_lang_mass", 0.0) or 0.0)
+        reason = followup_noise_reason(result, min_mass)
+        if reason is not None:
+            logger.info("parked noise %r (%s) — dropped", text, reason)
+            if self.journal is not None:
+                self.journal.note("park-noise", heard=text, why=reason)
+            return
+        router = getattr(self, "router", None)
+        owner = router.floor_owner() if router is not None else None
+        if owner is None:
+            logger.info("parked chunk with nobody on the floor — dropped: %r", text)
+            if self.journal is not None:
+                self.journal.note("park-dropped", heard=text, why="no floor")
+            return
+        release = owner.on_parked(text, self.ctx)
+        if release is not None and self._followup:
+            self._park_release = release
+
+    def _overflow_chunk(self, *, final: bool) -> None:
+        """Audio thread: one more piece of an over-long utterance."""
+        if not self._overflow:
+            self._overflow = True
+            self._overflow_since = time.monotonic()
+            self._overflow_texts = []
+            logger.info("utterance past %.0f s and still talking — continuing in chunks", self._max_utterance_ms() / 1000.0)
+        if time.monotonic() - self._overflow_since >= MAX_OVERFLOW_S:
+            final = True
+        sink = self._overflow_texts
+        assert sink is not None
+        silence = self._silence_ms
+        self._park_chunk(sink)
+        if not final:
+            # Mid-sentence: the turn goes on, and the next pause ends it — a
+            # pause the cut fell into keeps counting across it.
+            self._heard_speech = True
+            self._speech_total_ms = float(self.settings.long_speech_ms)
+            self._silence_ms = silence
+            return
+        self._finish_overflow(sink)
+
+    def _overflow_transcribe(self, audio: np.ndarray, sink: list[str]) -> None:
+        result, _engine = self._transcribe(audio, False)
+        text = (result.text or "").strip()
+        if text:
+            self._turn_language(result)
+            sink.append(text)
+            self._emit_event({"type": "event", "name": "partial", "text": " ".join(sink)})
+
+    def _finish_overflow(self, sink: list[str]) -> None:
+        """Audio thread: the long utterance ended; one turn once all chunks land."""
+        self.capture.stop_utt_record()
+        self._overflow = False
+        self._overflow_texts = None
+        self._utterance = []
+        self._silence_ms = 0.0
+        self._set_state(State.BUSY)
+
+        def _worker() -> None:
+            try:
+                while self._park_busy() and not self._stop.is_set():
+                    time.sleep(0.02)
+                text = " ".join(sink).strip()
+                logger.info("long utterance: %d chunks, %d chars", len(sink), len(text))
+                self._emit_event(
+                    {"type": "event", "name": "transcript", "text": text, "chunks": len(sink), "reason": "overflow"}
+                )
+                if not text:
+                    return
+                # The router's length gate makes it content (an opener at its
+                # start opens the conversation with all of it).
+                self._run_command(text)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("long utterance turn failed")
+                self._emit_event({"type": "event", "name": "fault", "message": str(exc)})
+            finally:
+                self._after_turn()
+
+        self._clear_barge()
+        self._typed_turn = False
+        self._silent_turn = False
+        self._asr_thread = threading.Thread(target=_worker, name="pawn-long-turn", daemon=True)
+        self._asr_thread.start()
+
+    def _release_park(self) -> None:
+        """Audio thread: parking is over, route the held text as one turn."""
+        text, self._park_release = self._park_release or "", None
+        self.capture.stop_utt_record()
+        self._utterance = []
+        self._silence_ms = 0.0
+        self._set_state(State.BUSY)
+        logger.info("parking released: %d chars as one turn", len(text))
+        journal = getattr(self, "journal", None)
+        if journal is not None:
+            journal.begin("listen-release", text)
+
+        def _worker() -> None:
+            try:
+                if text.strip():
+                    router = self.router
+                    if router is not None:
+                        # Straight to the floor holder: it collected this text.
+                        self._set_state(State.THINK)
+                        result = router.handle_floor(text)
+                        self._emit_event(result.as_event())
+                        self._say_sentences(result.reply)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("parked turn failed")
+                self._emit_event({"type": "event", "name": "fault", "message": str(exc)})
+            finally:
+                self._after_turn()
+
+        self._clear_barge()
+        self._typed_turn = False
+        self._silent_turn = False
+        self._asr_thread = threading.Thread(target=_worker, name="pawn-park-turn", daemon=True)
+        self._asr_thread.start()
+
     def _floor_active(self) -> bool:
-        return bool(self.router is not None and self.router.floor_owner() is not None)
+        router = getattr(self, "router", None)
+        return bool(router is not None and router.floor_owner() is not None)
 
     def _awaiting_answer(self) -> bool:
         """The router asked a question: the next sentence is its answer."""
         return bool(self.router is not None and self.router.awaiting_answer())
 
+    def _journal_end(self, how: str) -> None:
+        journal = getattr(self, "journal", None)
+        if journal is not None:
+            journal.end_turn(how)
+
+    def journal_state(self) -> dict[str, Any]:
+        """Conversation state for the turn journal: who holds the floor, listen mode."""
+        ctx = getattr(self, "ctx", None)
+        out: dict[str, Any] = {}
+        if ctx is not None and ctx.floor:
+            out["floor"] = ctx.floor
+            if self._parking_active():
+                out["parking"] = True
+        return out
+
     def _after_turn(self) -> None:
         """End of a spoken turn: keep the mic open while a command holds the floor."""
+        journal = getattr(self, "journal", None)
+        if journal is not None:
+            journal.end_turn()
         typed, self._typed_turn, self._silent_turn = self._typed_turn, False, False
         noise, self._followup_noise = self._followup_noise, False
         if self._hush:
@@ -1599,6 +1910,9 @@ class WakeLoop:
         """No reply in the follow-up window: let the floor holder decide."""
         owner = self.router.floor_owner() if self.router is not None else None
         logger.info("conversation follow-up timed out (owner=%s)", owner and owner.name)
+        journal = getattr(self, "journal", None)
+        if journal is not None:
+            journal.note("followup-timeout", owner=owner and owner.name)
         if self.router is not None:
             self.router.drop_question()
         if owner is not None:

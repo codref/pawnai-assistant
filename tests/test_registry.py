@@ -110,6 +110,14 @@ def test_phrase_false_skips_llm():
     assert phraser.applies("timer.alert")
 
 
+def test_converse_answers_are_never_phrased():
+    reg = CommandRegistry(entry_points=False)
+    phraser = ReplyPhraser(llm=None, registry=reg)
+    assert not phraser.applies("pawn.converse")
+    assert not phraser.applies("llm.converse")
+    assert phraser.applies("time.now")
+
+
 def test_describe_and_assets(tmp_path):
     reg = CommandRegistry(entry_points=False)
     info = {c["name"]: c for c in reg.describe()}

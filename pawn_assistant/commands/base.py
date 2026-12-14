@@ -275,6 +275,15 @@ class Command:
         """
         return None
 
+    def opener(self, norm: str, text: str) -> Optional[FastMatch]:
+        """A long utterance (past the router's ``command_max_words``) that
+        *starts* with one of this command's phrases: "facciamo una
+        conversazione, vorrei capire…". Return the intent to run with the rest
+        of the utterance in a ``content`` slot, which the handler must not
+        drop. Anchor the phrase at the start: anywhere else it is just a word
+        in the conversation. ``text`` is the raw utterance."""
+        return None
+
     def recover_slots(self, intent: str, norm: str) -> dict[str, Any]:
         """Slots of ``intent`` said somewhere in ``norm`` (normalised text),
         when that is unambiguous. Used when the model left out a slot the
@@ -309,6 +318,24 @@ class Command:
         the conversation lapsed (release anything you hold); the utterance is
         then routed as if nobody held the floor."""
         return True
+
+    def parking(self, ctx: CommandContext) -> bool:
+        """Floor holder only: True = *park* what the user says instead of
+        answering each sentence. The mic stays open and every chunk of speech
+        is transcribed in the background and handed to :meth:`on_parked`; the
+        follow-up window (``ctx.floor_listen_ms``) then counts from the last
+        chunk, and when it lapses :meth:`on_floor_timeout` runs as usual."""
+        return False
+
+    def on_parked(self, text: str, ctx: CommandContext) -> Optional[str]:
+        """Floor holder only, while :meth:`parking`: one transcribed chunk
+        (background thread, in speaking order). Return None to keep parking,
+        or a text to stop and hand it to :meth:`converse` as one turn (normally
+        the whole parked buffer, never intent-matched) once nothing is still
+        being said or transcribed. Speech
+        already in flight may still arrive here afterwards: return a text again
+        to replace the pending one."""
+        return None
 
     def on_floor_aside(self, text: str, reply: str, source: str, ctx: CommandContext) -> None:
         """Floor holder only: someone else answered ``text`` mid-conversation

@@ -38,7 +38,7 @@ from typing import Any, Callable, Optional, Protocol
 
 from pawn_assistant.commands.base import Command, CommandContext, intent
 from pawn_assistant.commands.builtin.pawn.client import PawnClient, PawnError, VoiceAnswer
-from pawn_assistant.commands.text import FastMatch
+from pawn_assistant.commands.text import FastMatch, normalize, strip_fillers
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +47,18 @@ KEYPAD_WIDGET = "pawn:keypad"
 MAX_TURNS_SHOWN = 8
 MAX_FAILURES = 3
 
-_START_RE = re.compile(
-    r"\b(?:parliamo|chiacchieriamo"
-    r"|(?:inizia\w*|avvia\w*|comincia\w*|facciamo|apri|start|begin|open|have)"
+# Lead-in words before a command phrase ("ok pawn, parliamo").
+_LEAD = r"^(?:(?:ok|okay|allora|senti|dai|ehi|hey|ciao|pawn|bene|va\s+bene|ascolta)\s+)*"
+# "puoi …", "adesso vorrei …" before a request.
+_MODAL = r"(?:(?:possiamo|puoi|potresti|vorrei|voglio|ora|adesso|ok|please|can\s+you|let\s?s)\s+)*"
+# Anchored: the phrase starts the utterance. "Ne parliamo dopo" is not a request.
+_START_PHRASE = (
+    r"(?:parliamo|chiacchieriamo|conversiamo"
+    r"|(?:(?:vorrei|voglio|volevo)\s+)?(?:inizia\w*|avvia\w*|comincia\w*|facciamo|fare|apri|start|begin|open|have)"
     r"\s+(?:una\s+|la\s+|a\s+|the\s+)?(?:conversazione|chiacchierata|conversation|chat)"
-    r"|let\s?s\s+(?:talk|chat)|voglio parlare)\b"
+    r"|let\s?s\s+(?:talk|chat)|(?:vorrei|voglio|volevo)\s+(?:parlare|conversare|parlarti))\b"
 )
+_START_RE = re.compile(_LEAD + _START_PHRASE)
 # Inside a conversation these are checked before anything goes to the agent,
 # so they are deliberately loose: a missed "stop" is far worse than ending a
 # chat one turn early. Text is already normalize()d (lowercase, no accents).
@@ -64,9 +70,13 @@ _END_OBJECT = (
     r"(?:conversa\w*|parlare|parliamo|ascolt\w*|chiacchier\w*"
     r"|conversation|chat|talking|listening)"
 )
+# Anchored to the whole (short) utterance: "quando ho finito la riunione…" or
+# "ho chiuso la chat con mio fratello e…" must never end the conversation.
 _END_RE = re.compile(
-    rf"\b{_END_VERB}\b.*\b{_END_OBJECT}\b"
-    r"|\b(?:abbiamo finito|ho finito|basta cosi|that s all|we re done|ciao ciao)\b"
+    _LEAD + _MODAL +
+    rf"(?:{_END_VERB}(?:\s+\w+){{0,2}}\s+{_END_OBJECT}"
+    r"|abbiamo finito|ho finito|basta cosi|that s all|we re done|ciao ciao)"
+    r"(?:\s+(?:qui|per\s+ora|per\s+oggi|grazie|pawn|per\s+favore|please|thanks|now))*$"
 )
 # Short utterances (≤ 4 words) that are a stop on their own — incl. Whisper
 # mishearings like "fa ermati" for "fermati". Not "ciao": it opens chats too.
@@ -115,8 +125,9 @@ _RESUME_RE = re.compile(
 )
 # "\bbloc" never matches inside "sblocca" (no word boundary after the s).
 _LOCK_RE = re.compile(
-    r"\b(?:(?:ri)?bloc\w*|richiud\w*|revoc\w*|togli\w*|disattiv\w*|lock\w*|revoke|disable)\b"
-    r".*\b(?:access\w*|session\w*|sblocc\w*|strumenti|tool\w*|pawn|tutto|permess\w*|it)\b"
+    _LEAD + _MODAL + r"(?:(?:ri)?bloc\w*|richiud\w*|revoc\w*|togli\w*|disattiv\w*|lock\w*|revoke|disable)"
+    r"(?:\s+\w+){0,3}?\s+(?:access\w*|session\w*|sblocc\w*|strumenti|tool\w*|pawn|tutto|permess\w*|it)"
+    r"(?:\s+(?:completo|pieno|full|per\s+favore|please|grazie))*$"
     r"|^(?:(?:ri)?blocc[ao](?:lo|la|le)?|lock(?: it)?)$"
 )
 
@@ -143,6 +154,48 @@ DOWN_ERROR_S = 20.0
 
 
 HOT, WARM = "hot", "warm"
+# Listen mode ("ti racconto una cosa"): the user talks, pawn only takes it in.
+PARKING, ASKING = "parking", "asking"
+
+# Listen mode. Text here is normalize()d: lowercase, no accents ("è" → "e").
+_LISTEN_START_RE = re.compile(
+    r"\b(?:ti\s+(?:racconto|devo\s+(?:dire|raccontare))(?:\s+una\s+cosa)?"
+    r"|ascoltami|stammi\s+a\s+sentire|fammi\s+(?:parlare|spiegare|raccontare)"
+    r"|let\s+me\s+(?:tell\s+you|explain|talk)|listen\s+to\s+me|hear\s+me\s+out)\b"
+)
+# Opener form: a long utterance that starts with the listen phrase.
+_LISTEN_OPEN_RE = re.compile(
+    _LEAD + r"(?:ti\s+(?:racconto|devo\s+(?:dire|raccontare))|ascoltami|stammi\s+a\s+sentire"
+    r"|fammi\s+(?:parlare|spiegare|raccontare)|let\s+me\s+(?:tell\s+you|explain|talk)"
+    r"|listen\s+to\s+me|hear\s+me\s+out)\b"
+)
+# A short chunk that only says "I'm done": send what was parked.
+_LISTEN_DONE_RE = re.compile(
+    r"^(?:(?:ecco|ok|okay|allora|bene|pawn|si)\s+)*"
+    r"(?:(?:questo\s+)?e\s+tutto|ho\s+finito|finito|fatto|basta\s+cosi"
+    r"|that\s+s\s+(?:all|it)|i\s+m\s+done|done|over)"
+    r"(?:\s+(?:pawn|grazie|thanks))*$"
+)
+# Answers to "È tutto?": judged on how the answer *starts*; the rest of it
+# ("sì, dimmi cosa ne pensi") is more content.
+_LISTEN_YES_RE = re.compile(
+    r"^(?:(?:ok|okay|allora|pawn)\s+)*(?:si|yes|yeah|yep|esatto|certo|va\s+bene|vai|manda|invia"
+    r"|(?:questo\s+)?e\s+tutto|ho\s+finito|finito|fatto|basta\s+cosi"
+    r"|that\s+s\s+(?:all|it)|i\s+m\s+done|done|send\s+it|go\s+ahead)\b\s*(?P<rest>.*)$"
+)
+_LISTEN_MORE_RE = re.compile(
+    r"^(?:(?:ok|allora|pawn)\s+)*(?:no|non\s+ancora|aspetta|un\s+attimo|not\s+yet|wait|hold\s+on)"
+    r"\b\s*(?P<rest>.*)$"
+)
+# The start phrase is the whole request, not a word inside a long sentence.
+LISTEN_START_MAX_WORDS = 6
+# How long "È tutto?" waits for an answer before sending what was said.
+LISTEN_ANSWER_MS = 10_000.0
+_LISTEN_DROP_RE = re.compile(
+    r"^(?:(?:ok|allora|no|pawn)\s+)*(?:lascia\s+(?:perdere|stare)|annulla|cancella|dimentica|butta\s+via"
+    r"|never\s?mind|forget\s+it|scrap\s+(?:it|that)|cancel|throw\s+it\s+away)"
+    r"(?:\s+(?:tutto|everything|all))?$"
+)
 
 
 class PawnCommand(Command):
@@ -183,6 +236,12 @@ class PawnCommand(Command):
         # Circuit breaker for the reply chain: skip pawn-server briefly after a miss.
         self.down_until = 0.0
         self.down_reason = ""
+        # Listen mode: "" | PARKING (speech collects in listen_buf) | ASKING
+        # ("È tutto?" said). listen_out: the buffer was handed to the loop
+        # and its turn has not run yet (late chunks still join it).
+        self.listen_state = ""
+        self.listen_buf: list[str] = []
+        self.listen_out = False
 
     # ------------------------------------------------------------------ config
 
@@ -221,6 +280,11 @@ class PawnCommand(Command):
         if raw is None:  # older configs
             raw = self.config.get("followup_timeout_s")
         return float(raw or 45) * 1000.0
+
+    @property
+    def listen_pause_ms(self) -> float:
+        """Listen mode: silence after the last chunk before "È tutto?"."""
+        return float(self.config.get("listen_pause_s") or 4) * 1000.0
 
     @property
     def warm_s(self) -> float:
@@ -272,6 +336,19 @@ class PawnCommand(Command):
         return True
 
     def fast_match(self, norm: str) -> Optional[FastMatch]:
+        if self.in_conversation and self.listen_state == ASKING:
+            if len(norm.split()) <= 5 and _LISTEN_DROP_RE.search(norm):
+                return FastMatch("pawn.listen", {"answer": "drop"}, 1.0)
+            for answer, rx in (("send", _LISTEN_YES_RE), ("more", _LISTEN_MORE_RE)):
+                m = rx.match(norm)
+                if m is not None:
+                    return FastMatch("pawn.listen", {"answer": answer, "rest": m.group("rest")}, 1.0)
+        if (
+            not self.listen_state
+            and len(norm.split()) <= LISTEN_START_MAX_WORDS
+            and _LISTEN_START_RE.search(norm)
+        ):
+            return FastMatch("pawn.listen", {}, 1.0)
         if _NEW_RE.search(norm):
             return FastMatch("pawn.new", {}, 1.0)
         if _READ_RE.search(norm) and self._last_display():
@@ -301,6 +378,17 @@ class PawnCommand(Command):
             return None
         return FastMatch("note.drop", {"text": m.group("text")}, 1.0)
 
+    def opener(self, norm: str, text: str) -> Optional[FastMatch]:
+        """Long utterances that start with "ti racconto…" / "facciamo una
+        conversazione…": open listen mode / the chat with all of it as content."""
+        if self.listen_state:
+            return None  # already listening: it is all content
+        if _LISTEN_OPEN_RE.match(norm):
+            return FastMatch("pawn.listen", {"content": text}, 1.0)
+        if not self.in_conversation and _START_RE.match(norm):
+            return FastMatch("pawn.start", {"content": text}, 1.0)
+        return None
+
     def is_active(self) -> bool:
         return self.in_conversation
 
@@ -317,13 +405,22 @@ class PawnCommand(Command):
             "let's talk",
         ),
         fewshot=(("ho voglia di fare due chiacchiere", {}),),
+        slots={"content": "str"},
         phrase=False,
     )
     def start(self, slots: dict[str, Any], ctx: CommandContext) -> str:
         if not self.client.configured:
             return ctx.t("Il server di pawn non è configurato.", "The pawn server is not configured.")
-        conversation, resumed = self._conversation_key(ctx)
-        self._open(ctx, conversation)
+        content = str(slots.get("content") or "").strip()
+        if not self.in_conversation:
+            conversation, resumed = self._conversation_key(ctx)
+            self._open(ctx, conversation)
+        else:
+            resumed = False
+        if content:
+            # "Facciamo una conversazione, vorrei capire…": the request *and*
+            # the first message. Pawn gets all of it.
+            return self.converse(content, ctx)
         if resumed:
             return ctx.t("Riprendiamo. Dimmi.", "Picking up where we left off.")
         return ctx.t("Dimmi.", "I'm listening.")
@@ -482,6 +579,115 @@ class PawnCommand(Command):
             data=self._chat_data(status=ctx.t("in ascolto", "listening")),
             anchor="tr",
         )
+
+    @intent(
+        "pawn.listen",
+        "the user wants to tell pawn something long without being interrupted: "
+        "pawn just listens until the user is done",
+        examples=("ti racconto una cosa", "ascoltami", "let me tell you something"),
+        slots={"answer": "str", "rest": "str", "content": "str"},
+        phrase=False,
+    )
+    def listen(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        answer = str(slots.get("answer") or "").strip().lower()
+        if answer and self.listen_state == ASKING:
+            return self._listen_answer(answer, str(slots.get("rest") or "").strip(), ctx)
+        if not self.client.configured:
+            return ctx.t("Il server di pawn non è configurato.", "The pawn server is not configured.")
+        if not self.in_conversation:
+            conversation, _resumed = self._conversation_key(ctx)
+            self._open(ctx, conversation)
+        content = str(slots.get("content") or "").strip()
+        if not content and len((ctx.norm or "").split()) > LISTEN_START_MAX_WORDS:
+            # The intent model's pick of a longish sentence: it already *is*
+            # what they wanted to say — a plain turn, not listen mode.
+            return self.converse(ctx.utterance, ctx)
+        with self._lock:
+            # "Ti racconto una cosa: ieri…" — what follows the phrase is
+            # already the story: it is the first parked piece.
+            self.listen_buf = [content] if content else []
+            self.listen_out = False
+            self._park(ctx)
+        logger.info("pawn listen: parking%s", f" ({len(content)} chars to start)" if content else "")
+        self._push_chat(ctx, status=self._status(ctx))
+        return ctx.t("Ti ascolto.", "I'm listening.")
+
+    def _listen_answer(self, answer: str, rest: str, ctx: CommandContext) -> str:
+        logger.info("pawn listen: answer to 'È tutto?' = %s%s", answer, f" (+{len(rest.split())} words)" if rest else "")
+        if answer == "drop":
+            self._listen_reset(ctx)
+            self._push_chat(ctx, status=self._status(ctx))
+            return ctx.t("Ok, lascio perdere.", "Okay, forget it.")
+        substantial = len(rest.split()) >= 2  # "no, e poi…" / "sì, dimmi cosa ne pensi"
+        if answer == "more":
+            with self._lock:
+                if substantial:
+                    self.listen_buf.append(rest)
+                self._park(ctx)
+            self._push_chat(ctx, status=self._status(ctx))
+            return "" if substantial else ctx.t("Ok, continua.", "Okay, go on.")
+        with self._lock:
+            if substantial:
+                self.listen_buf.append(rest)
+            text = self._listen_text()
+            self._listen_reset(ctx)
+        if not text:
+            return ctx.t("Non ho niente da mandare.", "There's nothing to send.")
+        return self.converse(text, ctx)
+
+    def parking(self, ctx: CommandContext) -> bool:
+        return self.listen_state == PARKING and self.in_conversation
+
+    def on_parked(self, text: str, ctx: CommandContext) -> Optional[str]:
+        norm = strip_fillers(normalize(text))
+        with self._lock:
+            if self.listen_out:  # said while the buffer was on its way: it joins
+                self.listen_buf.append(text)
+                return self._listen_text()
+            if self.listen_state != PARKING:
+                return None
+            short = len(norm.split()) <= 5
+            if short and _LISTEN_DONE_RE.search(norm):
+                if not self.listen_buf:
+                    return None
+                logger.info("pawn listen: done after %d chunks", len(self.listen_buf))
+                self.listen_state = ""
+                self.listen_out = True
+                ctx.floor_listen_ms = self.followup_ms
+                return self._listen_text()
+            if short and _LISTEN_DROP_RE.search(norm):
+                self._listen_reset(ctx)
+                drop = True
+            else:
+                self.listen_buf.append(text)
+                drop = False
+        if drop:
+            self._push_chat(ctx, status=self._status(ctx))
+            ctx.announce(ctx.t("Ok, lascio perdere.", "Okay, forget it."), intent="pawn.listen", beeps=0, command=self.name)
+        else:
+            self._push_chat(ctx, status=self._status(ctx))
+        return None
+
+    def _send_listened(self, text: str, ctx: CommandContext) -> None:
+        reply = self._turn(text, ctx)
+        if reply is None:
+            self._push_chat(ctx, status=self._status(ctx))
+            reply = ctx.t("Pawn non risponde.", "Pawn is not answering.")
+        ctx.announce(reply, intent="pawn.listen", beeps=0, command=self.name)
+
+    def _park(self, ctx: CommandContext) -> None:
+        self.listen_state = PARKING
+        ctx.floor_listen_ms = self.listen_pause_ms
+
+    def _listen_text(self) -> str:
+        return " ".join(part.strip() for part in self.listen_buf if part.strip())
+
+    def _listen_reset(self, ctx: Optional[CommandContext]) -> None:
+        self.listen_state = ""
+        self.listen_buf = []
+        self.listen_out = False
+        if ctx is not None:
+            ctx.floor_listen_ms = self.followup_ms
 
     @intent(
         "pawn.resume",
@@ -645,8 +851,43 @@ class PawnCommand(Command):
 
     # ------------------------------------------------------------------ floor
 
+    def _asking_answer(self, text: str, ctx: CommandContext) -> Optional[str]:
+        """While "È tutto?" is open: a yes / no / drop answer of any length
+        (the router only fast-matches short ones). None = not an answer."""
+        if self.listen_state != ASKING:
+            return None
+        norm = strip_fillers(normalize(text))
+        if len(norm.split()) <= 5 and _LISTEN_DROP_RE.search(norm):
+            return self._listen_answer("drop", "", ctx)
+        for answer, rx in (("send", _LISTEN_YES_RE), ("more", _LISTEN_MORE_RE)):
+            m = rx.match(norm)
+            if m is not None:
+                return self._listen_answer(answer, m.group("rest").strip(), ctx)
+        return None
+
+    def _listen_converse(self, text: str, ctx: CommandContext) -> bool:
+        """Listen mode's share of a floor turn; True = taken in, say nothing."""
+        with self._lock:
+            if self.listen_out:  # the parked buffer arriving as one turn
+                self.listen_buf = []
+                self.listen_out = False
+                return False
+            if self.listen_state != ASKING:
+                return False
+            # Not a yes/no to "È tutto?": they simply carried on talking.
+            logger.info("pawn listen: no answer, more content — parking again")
+            self.listen_buf.append(text)
+            self._park(ctx)
+        self._push_chat(ctx, status=self._status(ctx))
+        return True
+
     def converse(self, text: str, ctx: CommandContext) -> str:
         if self.conversation is None or not self.active:
+            return ""
+        answered = self._asking_answer(text, ctx)
+        if answered is not None:
+            return answered
+        if self._listen_converse(text, ctx):
             return ""
         reply = self._turn(text, ctx)
         if reply is None:
@@ -656,6 +897,11 @@ class PawnCommand(Command):
 
     def try_converse(self, text: str, ctx: CommandContext) -> Optional[str]:
         if self.conversation is None or not self.active:
+            return ""
+        answered = self._asking_answer(text, ctx)
+        if answered is not None:
+            return answered
+        if self._listen_converse(text, ctx):
             return ""
         return self._turn(text, ctx)
 
@@ -735,6 +981,30 @@ class PawnCommand(Command):
     def on_floor_timeout(self, ctx: CommandContext) -> None:
         if not self.in_conversation:
             return
+        if self.listen_state == PARKING:
+            with self._lock:
+                has_text = bool(self.listen_buf)
+                if has_text:
+                    self.listen_state = ASKING
+                    ctx.floor_listen_ms = self.followup_ms
+                else:  # "ti racconto…" and then nothing: back to a plain chat
+                    self._listen_reset(ctx)
+            logger.info("pawn listen: pause — %s", "asking 'È tutto?'" if has_text else "nothing said, back to the chat")
+            if has_text:
+                ctx.floor_listen_ms = LISTEN_ANSWER_MS
+                self._push_chat(ctx, status=ctx.t("è tutto?", "is that all?"))
+                ctx.announce(ctx.t("È tutto?", "Is that all?"), intent="pawn.listen", beeps=0, command=self.name)
+                return
+        if self.listen_state == ASKING:
+            # No answer to "È tutto?": they were done. Send it (in the
+            # background — this runs on the audio thread) and say the reply.
+            with self._lock:
+                text = self._listen_text()
+                self._listen_reset(ctx)
+            if text:
+                logger.info("pawn listen: no answer to the question — sending %d chars", len(text))
+                self.spawn(lambda: self._send_listened(text, ctx))
+                return
         if self.phase == WARM:
             return  # a local command's follow-up lapsed: the warm clock keeps running
         unlocking = ctx.ui.is_open(KEYPAD_WIDGET) or bool(self.access_request)
@@ -778,6 +1048,12 @@ class PawnCommand(Command):
         self.schedule(self.warm_s + 0.5, _expire)
 
     def _status(self, ctx: CommandContext) -> str:
+        if self.listen_state == ASKING and self.phase == WARM:
+            return ctx.t("in pausa — di' la parola chiave e 'sì' per inviare", "paused — wake word, then 'yes' to send")
+        if self.listen_state == PARKING:
+            return ctx.t("ti ascolto…", "listening…")
+        if self.listen_state == ASKING:
+            return ctx.t("è tutto?", "is that all?")
         if self.phase == WARM:
             return ctx.t("in pausa — di' la parola chiave", "paused — say the wake word")
         return ctx.t("in ascolto", "listening")
@@ -875,6 +1151,7 @@ class PawnCommand(Command):
             self.warm_until = 0.0
             self._warm_token += 1
             self.access_request = None
+            self._listen_reset(None)
             self.turns = self.turns[-MAX_TURNS_SHOWN:]
             if ctx.floor == self.name:
                 ctx.floor = None
@@ -886,8 +1163,11 @@ class PawnCommand(Command):
         ctx.ui.update(KEYPAD_WIDGET, {"result": result, "nonce": nonce})
 
     def _chat_data(self, status: str = "") -> dict[str, Any]:
+        turns = list(self.turns[-MAX_TURNS_SHOWN:])
+        if self.listen_state and self.listen_buf:
+            turns = turns[-(MAX_TURNS_SHOWN - 1):] + [{"who": "you", "text": self._listen_text(), "draft": "1"}]
         data: dict[str, Any] = {
-            "turns": list(self.turns[-MAX_TURNS_SHOWN:]),
+            "turns": turns,
             "access": "full" if self._is_unlocked() else "chat",
             "unlocked_until_s": max(0, int(self.unlocked_until - self.clock()))
             if self._is_unlocked()

@@ -288,6 +288,18 @@ class CommandRegistry:
                 return hit
         return None
 
+    def opener(self, norm: str, text: str) -> Optional[FastMatch]:
+        """The first enabled command whose opener starts ``norm``."""
+        for cmd in self.commands():
+            try:
+                hit = cmd.opener(norm, text)
+            except Exception:  # noqa: BLE001
+                logger.exception("command %s opener failed", cmd.name)
+                continue
+            if hit is not None and hit.intent in self._handlers:
+                return hit
+        return None
+
     def command_for(self, intent: str) -> Optional[Command]:
         """The enabled command handling ``intent``."""
         for cmd in self.commands():
@@ -323,6 +335,10 @@ class CommandRegistry:
         return out
 
     def phrase_allowed(self, intent: str) -> bool:
+        # "<command>.converse": a brain's or floor holder's free answer, not a
+        # canned reply. Spoken as written (it is what the transcript shows).
+        if intent.endswith(".converse"):
+            return False
         spec = self._all_intents.get(intent)
         return spec.phrase if spec is not None else True
 

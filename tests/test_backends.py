@@ -463,3 +463,15 @@ def test_warm_async_names_the_models(monkeypatch) -> None:
     monkeypatch.setattr(threading, "Thread", lambda target, **_kw: SimpleNamespace(start=lambda: started.append(target())))
     hub.warm_async(["llm", "asr"])
     assert seen == [(["asr", "llm"], {"models": ["a@x", "a@y"], "asr_model": "base"})]
+
+
+def test_warm_async_sends_the_reply_voice_with_tts(monkeypatch) -> None:
+    client = FakeClient()
+    seen: list = []
+    client.warm = lambda parts, **kw: seen.append((parts, kw))
+    hub = RemoteHub(BackendSettings(server_url="http://pawn", remote_voice="xtts:@Ana Florence"), client=client)
+    monkeypatch.setattr(threading, "Thread", lambda target, **_kw: SimpleNamespace(start=target))
+    hub.warm_async(["llm"])
+    hub.warm_async(["tts", "asr"])
+    assert "voice" not in seen[0][1]
+    assert seen[1][1]["voice"] == "xtts:@Ana Florence"
