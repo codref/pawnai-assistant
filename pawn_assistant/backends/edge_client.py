@@ -113,13 +113,18 @@ class EdgeClient:
         """pawn-server catalog: ``{default, background, models: [{id, ...}]}``."""
         return self._json("GET", "/v1/pawn/models", None, self.timeouts.json_s) or {}
 
-    def warm(self, parts: list[str], *, models: list[str] | None = None, asr_model: str = "") -> None:
-        """Ask the server to load what the next turn will use (returns at once)."""
+    def warm(
+        self, parts: list[str], *, models: list[str] | None = None, asr_model: str = "", voice: str = ""
+    ) -> None:
+        """Ask the server to load what the next turn will use (returns at once).
+        ``voice``: the reply voice, so an ``xtts:`` voice warms XTTS, not Kokoro."""
         payload: dict[str, Any] = {"parts": list(parts)}
         if models:
             payload["models"] = list(models)
         if asr_model:
             payload["asr_model"] = asr_model
+        if voice:
+            payload["voice"] = voice
         self._json("POST", "/v1/pawn/edge/warm", payload, self.timeouts.json_s)
 
     def intent(self, system: str, text: str, schema: dict, *, model: str = "") -> dict:
@@ -210,7 +215,8 @@ class EdgeClient:
         return out
 
     def speech(self, text: str, *, voice: str = "", speed: float = 1.0, language: str = "") -> bytes:
-        """Kokoro on pawn-server → raw s16le mono PCM at :data:`SPEECH_SAMPLE_RATE`."""
+        """Kokoro on pawn-server → raw s16le mono PCM at :data:`SPEECH_SAMPLE_RATE`.
+        An ``xtts:`` voice (``xtts:@Ana Florence``) is spoken by XTTS-v2 instead."""
         payload: dict[str, Any] = {"model": "kokoro", "input": text, "response_format": "pcm", "speed": speed}
         if voice:
             payload["voice"] = voice

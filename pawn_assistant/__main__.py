@@ -229,6 +229,8 @@ def serve(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if settings.log_file:
+        _add_log_file()
     if settings.wake_auto_update:
         _apply_server_wake_model(settings)
     from pawn_assistant.server.app import create_app
@@ -263,6 +265,69 @@ def serve(
         port=settings.port,
         log_level=settings.log_level.lower(),
     )
+
+
+def _add_log_file() -> None:
+    """serve: the log also goes to a rotating file, readable after the fact."""
+    from logging.handlers import RotatingFileHandler
+
+    from pawn_assistant.commands.base import default_state_dir
+
+    path = default_state_dir() / "serve.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    except OSError as exc:
+        console.print(f"[yellow]log file {path}: {exc}[/]")
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(handler)
+    console.print(f"[dim]log {path}  (turns: pawn-assistant turns)[/dim]")
+
+
+@app.command("turns")
+def turns_cmd(
+    last: int = typer.Option(20, "-n", "--last", help="How many records"),
+    full: bool = typer.Option(False, "--full", help="Do not shorten long texts"),
+    follow: bool = typer.Option(False, "-f", "--follow", help="Keep printing new records"),
+) -> None:
+    """Show the last turns: what was heard, how it was routed, what was said."""
+    import time as _time
+
+    from pawn_assistant.commands.base import default_state_dir
+    from pawn_assistant.pipeline.journal import JOURNAL_NAME, format_record, read_records
+
+    path = default_state_dir() / JOURNAL_NAME
+    records = read_records(path, last)
+    if not records and not follow:
+        console.print(f"[dim]No turns recorded yet ({path}).[/dim]")
+        return
+    for rec in records:
+        print(format_record(rec, full=full))
+    if not follow:
+        return
+    seen = path.stat().st_size if path.exists() else 0
+    try:
+        while True:
+            _time.sleep(0.5)
+            size = path.stat().st_size if path.exists() else 0
+            if size < seen:
+                seen = 0  # rotated
+            if size == seen:
+                continue
+            with path.open(encoding="utf-8") as fh:
+                fh.seek(seen)
+                chunk = fh.read()
+            seen = size
+            import json as _json
+
+            for line in chunk.splitlines():
+                try:
+                    print(format_record(_json.loads(line), full=full), flush=True)
+                except ValueError:
+                    continue
+    except KeyboardInterrupt:
+        pass
 
 
 def _apply_server_wake_model(settings) -> None:
@@ -331,6 +396,7 @@ def _build_router(settings, *, use_llm: bool = True):
         fastpath_ratio=settings.intent_fastpath_ratio,
         registry=registry,
         chain=settings.chain(),
+        command_max_words=settings.command_max_words,
         local_reply=LocalReplier(llm, dialog=ctx.dialog) if llm is not None else None,
     )
 

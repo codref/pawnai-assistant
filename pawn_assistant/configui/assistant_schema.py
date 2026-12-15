@@ -76,6 +76,9 @@ SCHEMA = Schema(
             F("energy_speech_db", "float", -28.0, "Peak level that can start an utterance when Silero is shy. Raise toward -25 on hot mics.", apply="live", min=-80, max=0, step=1, unit="dBFS"),
             F("silence_end_ms", "int", 900, "Trailing silence that ends your turn. 800–1000 feels calm.", apply="live", min=200, max=5000, step=50, unit="ms"),
             F("max_utterance_ms", "int", 10000, "Longest listen window.", apply="live", min=1000, max=60000, step=500, unit="ms"),
+            F("long_speech_ms", "int", 2500, "Past this much speech (or in a conversation) you're talking, not commanding: the two settings below apply.", apply="live", min=500, max=20000, step=250, unit="ms"),
+            F("silence_end_long_ms", "int", 1600, "Trailing silence that ends a long turn — room for a thinking pause.", apply="live", min=200, max=5000, step=50, unit="ms"),
+            F("max_utterance_long_ms", "int", 30000, "Longest listen window for a long turn.", apply="live", min=1000, max=120000, step=1000, unit="ms"),
             F("speech_wait_ms", "int", 8000, "Give up if nothing is said after the wake.", apply="live", min=1000, max=30000, step=500, unit="ms"),
             F("speech_start_ms", "int", 240, "Speech needed before the start latches (filters the wake word's echo).", apply="live", min=0, max=2000, step=20, unit="ms"),
             F("min_speech_ms", "int", 400, "Speech needed before silence can end the turn.", apply="live", min=0, max=5000, step=50, unit="ms"),
@@ -116,7 +119,7 @@ SCHEMA = Schema(
             F("lock", "enum", "auto", "Startup mode: auto, or always use one language. The HUD chip changes it at runtime.", options=("auto", *LANGS), free=True),
             F("prompts", "map", {}, "ASR prompt per language (biases decoding toward your commands). Missing = built-in.", advanced=True),
             F("voices", "map", {}, "Piper voice per language, e.g. en: en_GB-alan-medium. Missing = built-in."),
-            F("remote_voices", "map", {}, "Kokoro voice per language on pawn-server. Missing = server default.", advanced=True),
+            F("remote_voices", "map", {}, "Voice per language on pawn-server: Kokoro id (if_sara) or xtts:@Speaker / xtts:<cloned>. Missing = server default.", advanced=True),
             F("personas", "map", {}, "Phrasing persona per language. Missing = built-in.", advanced=True),
         )),
         Section("asr", "Speech recognition", group="Understanding", fields=(
@@ -137,6 +140,7 @@ SCHEMA = Schema(
             F("idle_unload_s", "float", 300, "Unload after idle. 0 = keep loaded.", min=0, max=86400, step=10, unit="s"),
         )),
         Section("brain", "Reply chain", group="Understanding", help="Who answers what no local command matched, in order. Local commands always run first and never reach the server.", fields=(
+            F("command_max_words", "int", 12, "Only utterances up to this many words can be commands; longer ones always go to the conversation (a command phrase at their start, like 'facciamo una conversazione, …', opens it with the rest as the first message). 0 = no limit.", min=0, max=40),
             F("chain", "list", ["pawn", "local"], "pawn = pawn-server (memory, tools); local = a short offline answer from the intent LLM. An unreachable server is skipped for a minute. [] = local commands only."),
         )),
         Section("intent", "Intents", group="Understanding", help="Fast-path phrase match first; the local LLM only runs on a miss.", fields=(
@@ -168,7 +172,7 @@ SCHEMA = Schema(
             F("models.intent", "str", "", "pawn-server model for intents — pick something small and fast (e.g. a light Gemma). Empty = server default.", widget="model-catalog"),
             F("models.phrase", "str", "", "pawn-server model for reply phrasing. Empty = same as intents.", widget="model-catalog"),
             F("models.asr", "enum", "", "Server ASR for commands: a Whisper size, or parakeet (best for mixed Italian/English). Empty = server default.", options=("", "tiny", "base", "small", "medium", "parakeet"), advanced=True),
-            F("remote_voice", "str", "", "Kokoro voice id. Empty = server default.", advanced=True),
+            F("remote_voice", "str", "", "Kokoro voice id, or xtts:@Speaker for XTTS-v2 (better with mixed languages). Empty = server default.", advanced=True),
             F("server_url", "str", "", "Empty = the pawn plugin's server URL.", advanced=True),
             F("token", "secret", "", "Empty = the pawn plugin's token.", advanced=True),
             F("local_standby", "bool", True, "Load the local LLM in the background as soon as the server fails.", advanced=True),
@@ -218,6 +222,7 @@ SCHEMA = Schema(
             F("lockout_s", "int", 60, "Keypad disabled after 3 wrong codes.", min=0, max=3600, unit="s"),
             F("timeout_s", "int", 90, "Per agent turn.", min=5, max=600, unit="s"),
             F("listen_s", "int", 45, "After each reply the mic stays open this long, no wake word needed.", min=3, max=600, unit="s"),
+            F("listen_pause_s", "int", 4, "\"Ti racconto una cosa\": pawn only listens; after this much silence it asks \"È tutto?\".", min=1, max=60, unit="s"),
             F("conversation_idle_minutes", "int", 10, "Then the conversation pauses: the next wake word continues it for this long. 0 = end when the mic closes.", min=0, max=120, unit="min"),
             F("session_idle_hours", "int", 8, "Reuse the topic (server conversation) until this long without a turn; match the server's devices.session_idle_hours.", min=1, max=168, unit="h"),
             F("thinking_cue_s", "int", 4, "Soft blip while pawn is still thinking.", min=0, max=60, unit="s"),
@@ -255,6 +260,8 @@ SCHEMA = Schema(
             F("host", "str", "127.0.0.1", "Bind address. Keep loopback unless you add allowed origins."),
             F("port", "int", 8787, "HUD port.", min=1, max=65535),
             F("log_level", "enum", "INFO", "Logging.", options=("DEBUG", "INFO", "WARNING", "ERROR")),
+            F("log_file", "bool", True, "Also log to ~/.local/state/pawn-assistant/serve.log (rotated)."),
+            F("turn_journal", "bool", True, "Record every turn (heard, routing, reply) in turns.jsonl next to the log; read it with `pawn-assistant turns`."),
             F("allowed_origins", "list", [], "Browser origins allowed besides loopback, e.g. http://192.168.1.20:8787.", advanced=True),
         )),
         Section("hud", "HUD", group="System", fields=(

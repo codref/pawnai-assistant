@@ -6,6 +6,11 @@ server:
   host: 127.0.0.1
   port: 8787
   log_level: INFO
+  # Also log to ~/.local/state/pawn-assistant/serve.log (rotated), and record
+  # each turn — what was heard, how it was routed, what was said — in
+  # turns.jsonl next to it. Read them with `pawn-assistant turns`.
+  log_file: true
+  turn_journal: true
   # Browser origins allowed on the HUD WebSocket besides loopback on this port
   # (anything else is refused: a web page must not drive PAWN).
   # allowed_origins: ["http://192.168.1.20:8787"]
@@ -54,6 +59,11 @@ vad:
   silence_end_ms: 900
   # Max listen window (ms).
   max_utterance_ms: 10000
+  # Talking rather than commanding — past long_speech_ms of speech, or in a
+  # pawn conversation: allow thinking pauses and longer sentences.
+  long_speech_ms: 2500
+  silence_end_long_ms: 1600
+  max_utterance_long_ms: 30000
   # Give up if no speech after wake (ms).
   speech_wait_ms: 8000
   # Consecutive speech before latching start (filters wake-word echo).
@@ -207,6 +217,13 @@ brain:
   # offline). An unreachable server is skipped for a minute. Local commands
   # always run first and never reach the server. [] = local commands only.
   chain: [pawn, local]
+  # Only utterances up to this many words can be commands. Longer ones are
+  # content for the conversation ("ho messo un timer ma poi il server…" is not
+  # a timer request). A command phrase at the start of a long one —
+  # "facciamo una conversazione, vorrei capire…", "ti racconto una cosa: …" —
+  # opens the conversation / listen mode with all of it as the first message.
+  # 0 = no limit.
+  command_max_words: 12
 
 commands:
   # Command plugins switched off by default (HUD → MODULES toggles override
@@ -261,6 +278,11 @@ commands:
     timeout_s: 90          # per agent turn
     # After each reply the mic stays open (no wake word) this long…
     listen_s: 45
+    # "Ti racconto una cosa" / "let me tell you something": pawn only listens
+    # (no replies) and asks "È tutto?" after this much silence. "Sì" sends it
+    # all as one turn, "no" or carrying on keeps listening, "lascia perdere"
+    # drops it; "ecco, è tutto" sends it at once.
+    listen_pause_s: 4
     # …then the conversation pauses: the next wake word goes straight back
     # into it, for this long. 0 = end it as soon as the mic closes.
     conversation_idle_minutes: 10

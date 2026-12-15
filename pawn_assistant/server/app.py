@@ -54,6 +54,11 @@ def create_app(
                 on_meter=hub.publish_threadsafe,
             )
             state["loop"] = wl
+            if settings.turn_journal:
+                from pawn_assistant.commands.base import default_state_dir
+                from pawn_assistant.pipeline.journal import TurnJournal
+
+                wl.journal = TurnJournal(default_state_dir(), state=wl.journal_state)
         try:
             wl.start()
         except Exception:

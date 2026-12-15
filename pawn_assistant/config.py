@@ -21,6 +21,10 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8787
     log_level: str = "INFO"
+    # serve: log to ~/.local/state/pawn-assistant/serve.log too, and record
+    # every turn in turns.jsonl there (`pawn-assistant turns`).
+    log_file: bool = True
+    turn_journal: bool = True
     # Extra browser origins allowed on /ws and state-changing routes (loopback
     # origins on ``port`` are always allowed), e.g. "http://192.168.1.20:8787".
     allowed_origins: list = field(default_factory=list)
@@ -38,6 +42,12 @@ class Settings:
     # Trailing silence after real speech before ending the turn.
     silence_end_ms: int = 900
     max_utterance_ms: int = 10_000
+    # Talking, not a command: past long_speech_ms of speech (or whenever a
+    # command holds the floor, e.g. a pawn conversation) a thinking pause
+    # must not end the turn, and the length cap is lifted.
+    long_speech_ms: int = 2_500
+    silence_end_long_ms: int = 1_600
+    max_utterance_long_ms: int = 30_000
     # Abort LISTEN if no speech after the wake beep.
     speech_wait_ms: int = 8_000
     # Consecutive speech needed before latching "heard speech" (filters wake tail).
@@ -127,6 +137,9 @@ class Settings:
     # (pawn-server) and/or ``local`` (the intent LLM answering briefly).
     # Local commands always run first and never reach the server.
     brain_chain: Any = field(default_factory=lambda: ["pawn", "local"])
+    # Longer utterances (words) are content for the conversation, never a
+    # command: "ho messo un timer ma poi…" is not "metti un timer". 0 = off.
+    command_max_words: int = 12
 
     # Point 2 — LLM rephrasing of replies (same model as the intent parser).
     phrase_enabled: bool = True
@@ -270,6 +283,8 @@ YAML_KEYS: dict[tuple[str, str], str] = {
     ("server", "host"): "host",
     ("server", "port"): "port",
     ("server", "log_level"): "log_level",
+    ("server", "log_file"): "log_file",
+    ("server", "turn_journal"): "turn_journal",
     ("audio", "device"): "device",
     ("audio", "sample_rate"): "sample_rate",
     ("audio", "channels"): "channels",
@@ -289,6 +304,9 @@ YAML_KEYS: dict[tuple[str, str], str] = {
     ("vad", "energy_speech_db"): "energy_speech_db",
     ("vad", "silence_end_ms"): "silence_end_ms",
     ("vad", "max_utterance_ms"): "max_utterance_ms",
+    ("vad", "long_speech_ms"): "long_speech_ms",
+    ("vad", "silence_end_long_ms"): "silence_end_long_ms",
+    ("vad", "max_utterance_long_ms"): "max_utterance_long_ms",
     ("vad", "speech_wait_ms"): "speech_wait_ms",
     ("vad", "speech_start_ms"): "speech_start_ms",
     ("vad", "min_speech_ms"): "min_speech_ms",
@@ -334,6 +352,7 @@ YAML_KEYS: dict[tuple[str, str], str] = {
     ("phrase", "first_sentence_timeout_s"): "phrase_first_sentence_timeout_s",
     ("phrase", "intents"): "phrase_intents",
     ("brain", "chain"): "brain_chain",
+    ("brain", "command_max_words"): "command_max_words",
     ("barge_in", "enabled"): "barge_in_enabled",
     ("barge_in", "threshold"): "barge_in_threshold",
     ("barge_in", "frames"): "barge_in_frames",
