@@ -106,17 +106,102 @@ _READ_RE = re.compile(
     r"|all|it\s+all|the\s+rest|the\s+screen|the\s+details|out|it\s+out))?"
     r"(?:\s+(?:per\s+favore|please))?$"
 )
-# Quick drop: "nota: …", "drop, …" (pawnai docs/plans/QUICK_DROP.md). The
-# colon or comma is required, so "note che cosa hai detto" is not a drop;
-# matched on the raw text because normalisation strips punctuation.
-_DROP_PREFIXES = r"nota|note|drop|appunta|annota|segna"
+# Quick drop: "nota: …", "drop, …" (pawnai docs/plans/QUICK_DROP.md). After
+# the noun prefixes the colon or comma is required, so "note che cosa hai
+# detto" is not a drop; the verbs ("annota comprare il latte") may take plain
+# whitespace, since ASR rarely writes the colon. Matched on the raw text
+# because normalisation strips punctuation.
+_DROP_NOUNS = r"nota|note|drop"
+_DROP_VERBS = r"appunta|annota|segna|prendi\s+nota|take\s+a\s+note|note\s+down"
+_DROP_PREFIXES = rf"{_DROP_VERBS}|{_DROP_NOUNS}"
+_HEAD = r"^\s*(?:(?:ok|okay|ehi|hey|pawn|jarvis)\b[\s,.!]*)*"
 _DROP_RE = re.compile(
-    r"^\s*(?:(?:ok|okay|ehi|hey|pawn|jarvis)\b[\s,.!]*)*"
-    rf"(?:{_DROP_PREFIXES})\s*[:,]\s*(?P<text>\S.*?)\s*$",
+    _HEAD
+    + rf"(?:(?:{_DROP_PREFIXES})\s*[:,]\s*|(?P<loose>{_DROP_VERBS})\s+(?:(?:che|di|that)\s+)?)"
+    r"(?P<text>\S.*?)\s*$",
     re.IGNORECASE | re.DOTALL,
+)
+# Whitespace form only: "segna questo punto…" is places, "prendi nota di
+# questo" names nothing to save.
+_DROP_LOOSE_SKIP_RE = re.compile(
+    r"^(?:(?:questo|questa|quello|quella|this|that|it)[\s.!?]*$"
+    r"|(?:questo\s+(?:punto|posto)|qui|qua|dove|here|where|this\s+(?:place|spot))\b)",
+    re.IGNORECASE,
 )
 # Lenient form for an LLM-picked note.drop with no slot: strip a bare prefix.
 _DROP_LOOSE_RE = re.compile(rf"^\s*(?:{_DROP_PREFIXES})\b[\s:,.]*", re.IGNORECASE)
+
+# Reminder drop: "ricordami tra qualche ora di chiamare Anna", "remind me
+# tomorrow at 9 to send the invoice". Only with a body: after di/che/to/that
+# (or a colon), or after a time phrase. "Ricordami tra dieci minuti" has none
+# and stays timer.set. The time phrase goes to pawn-server raw (``when``); the
+# server resolves it.
+_REMIND_HEAD_RE = re.compile(
+    _HEAD + r"(?:ricordamelo|ricordami|ricordarmi|promemoria|remind\s+me|reminder)\b",
+    re.IGNORECASE,
+)
+_N_IT = (
+    r"\d+|un|una|uno|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici"
+    r"|quindici|venti|trenta|quaranta|quarantacinque|cinquanta|mezz|qualche|alcun[ie]"
+    r"|poch[ie]|un\s+paio\s+di|un\s+paio\s+d"
+)
+_H_IT = (
+    r"\d{1,2}(?:[:.]\d{2})?|una|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici"
+)
+_TOD_IT = (
+    rf"(?:alle\s+(?:ore\s+)?(?:{_H_IT})|all['’]\s*una|a\s+mezzogiorno|a\s+mezzanotte)"
+    r"(?:\s+e\s+(?:mezza|un\s+quarto|\d{1,2}))?"
+    r"(?:\s+(?:di|del|della)\s+(?:mattina|pomeriggio|sera|notte))?"
+)
+_DAY_IT = (
+    r"(?:oggi|domani|dopodomani|stasera|stamattina|stamani|stanotte|stasera"
+    r"|questa\s+(?:sera|notte|mattina)|questo\s+pomeriggio"
+    r"|(?:luned|marted|mercoled|gioved|venerd)[iì](?:\s+prossimo)?|sabato(?:\s+prossimo)?|domenica(?:\s+prossima)?"
+    r"|la\s+settimana\s+prossima|il\s+mese\s+prossimo)"
+    r"(?:\s+(?:mattina|pomeriggio|sera|notte))?"
+)
+_REL_IT = (
+    rf"(?:tra|fra)\s+(?:(?:(?:{_N_IT})[\s'’]*)?(?:second[oi]|minut[oi]|or[ae]|giorn[oi]|settiman[ae]|mes[ei])"
+    r"(?:\s+e\s+(?:mezz[ao]|un\s+quarto|\d+(?:\s+minuti)?))?"
+    r"|un\s+quarto\s+d['’\s]\s*ora|poco|un\s+po['’]?)"
+    r"|pi[uù]\s+tardi"
+)
+_N_EN = (
+    r"\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen"
+    r"|twenty|thirty|forty|forty[\s-]five|fifty|a\s+few|a\s+couple\s+of|a\s+couple|few|several|half\s+an"
+)
+_H_EN = r"\d{1,2}(?::\d{2})?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight"
+_TOD_EN = (
+    rf"at\s+(?:{_H_EN})(?:\s*(?:am|pm|a\.m\.|p\.m\.|o['’]clock))?"
+    r"(?:\s+(?:in\s+the\s+(?:morning|afternoon|evening)|tonight))?"
+)
+_DAY_EN = (
+    r"(?:today|tomorrow|tonight|this\s+(?:morning|afternoon|evening)"
+    r"|(?:on\s+|next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|next\s+week)"
+    r"(?:\s+(?:morning|afternoon|evening|night))?"
+)
+_REL_EN = (
+    rf"in\s+(?:(?:{_N_EN})\s+)?(?:seconds?|minutes?|mins?|hours?|days?|weeks?|months?)(?:\s+and\s+a\s+half)?"
+    r"|later(?:\s+today)?"
+)
+_WHEN = (
+    rf"(?:{_DAY_IT})(?:\s*,?\s*{_TOD_IT})?|{_TOD_IT}(?:\s+(?:di\s+)?{_DAY_IT})?|{_REL_IT}"
+    rf"|(?:{_DAY_EN})(?:\s*,?\s*{_TOD_EN})?|{_TOD_EN}(?:\s+{_DAY_EN})?|{_REL_EN}"
+)
+_WHEN_START_RE = re.compile(rf"(?:(?:per|for)\s+)?(?P<when>{_WHEN})(?!\w)", re.IGNORECASE)
+_WHEN_END_RE = re.compile(rf"[\s,]+(?P<when>{_WHEN})[\s.!?]*$", re.IGNORECASE)
+_WHEN_ANY_RE = re.compile(rf"(?<!\w)(?P<when>{_WHEN})(?!\w)", re.IGNORECASE)
+_REMIND_LINK_RE = re.compile(r"(?:(?:di|che|to|that|about)\s+|d['’]\s*)", re.IGNORECASE)
+_REMIND_TAIL_RE = re.compile(
+    r"(?:(?:^|[\s,]+)(?:per\s+favore|grazie|please|thanks|pawn))*[\s.!?,]*$", re.IGNORECASE
+)
+# A question, not something to remember: "ricordami dove ho parcheggiato".
+_REMIND_SKIP_RE = re.compile(
+    r"^(?:dove|cosa|come|quando|perch\w*|chi|quale|quanto|che\s+(?:ore|giorno|cosa|tempo)"
+    r"|where|what|how|when|why|who|which)\b",
+    re.IGNORECASE,
+)
+
 _UNLOCK_RE = re.compile(r"\b(?:sblocca\w*|unlock\w*)\b")
 _PHONE_RE = re.compile(r"\b(?:telefon\w*|cellulare|smartphone|phone)\b")
 _RESUME_RE = re.compile(
@@ -373,8 +458,16 @@ class PawnCommand(Command):
         return None
 
     def raw_match(self, text: str) -> Optional[FastMatch]:
+        # Reminders first: they own "ricordami tra … di …" before the timer's
+        # fast_match ("ricordami tra dieci minuti", no body) gets a look.
+        remind = parse_remind(text)
+        if remind is not None:
+            body, when = remind
+            return FastMatch("note.remind", {"text": body, "when": when}, 1.0)
         m = _DROP_RE.match(text or "")
         if m is None:
+            return None
+        if m.group("loose") and _DROP_LOOSE_SKIP_RE.match(m.group("text")):
             return None
         return FastMatch("note.drop", {"text": m.group("text")}, 1.0)
 
@@ -458,7 +551,7 @@ class PawnCommand(Command):
 
     @intent(
         "note.drop",
-        "the user dictates a quick note to save as is, after 'nota:' / 'note:' / 'drop:'",
+        "the user dictates a quick note to save as is, after 'nota:' / 'annota' / 'note:' / 'drop:'",
         slots={"text": "the note text after the prefix, unchanged"},
         phrase=False,
     )
@@ -469,13 +562,43 @@ class PawnCommand(Command):
             text = _DROP_LOOSE_RE.sub("", ctx.utterance or "", count=1).strip()
         if not text:
             return ctx.t("Cosa devo annotare?", "What should I note?")
+        return self._post_drop(text, None, ctx)
+
+    @intent(
+        "note.remind",
+        "the user asks to be reminded of something, maybe at a time: "
+        "'ricordami di …', 'remind me tomorrow at 9 to …'",
+        slots={
+            "text": "what to remind, without the time phrase",
+            "when": "the time phrase as said ('tra qualche ora', 'domani alle 9'), empty if none",
+        },
+        phrase=False,
+    )
+    def remind(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        """Save a reminder drop: pawn-server resolves ``when`` and later pushes a ``notify``."""
+        text = str(slots.get("text") or "").strip()
+        when = str(slots.get("when") or "").strip() or None
+        if not text:  # LLM pick without the slot: parse the utterance itself
+            parsed = parse_remind(ctx.utterance or "")
+            if parsed is not None:
+                text, when = parsed[0], when or parsed[1]
+        if not text:
+            return ctx.t("Cosa devo ricordarti?", "What should I remind you of?")
+        # Always send ``when`` ("" = no time said): it is what makes the server
+        # treat the drop as a reminder and pick a time itself.
+        return self._post_drop(text, when or "", ctx)
+
+    def _post_drop(self, text: str, when: Optional[str], ctx: CommandContext) -> str:
         if not self.client.configured:
             return ctx.t("Il server di pawn non è configurato.", "The pawn server is not configured.")
         drop = getattr(self.client, "drop", None)
         if drop is None:
             return ctx.t("Non riesco a salvare la nota.", "I couldn't save the note.")
+        kwargs: dict[str, Any] = {"device_id": self.device_id, "lang": ctx.lang}
+        if when is not None:
+            kwargs["when"] = when
         try:
-            out = drop(text, device_id=self.device_id, lang=ctx.lang)
+            out = drop(text, **kwargs)
         except PawnError as exc:
             logger.warning("pawn drop: %s", exc)
             if exc.status == 401:
@@ -1184,6 +1307,43 @@ class PawnCommand(Command):
 
     def _push_chat(self, ctx: CommandContext, status: str = "") -> None:
         ctx.ui.update(CHAT_WIDGET, self._chat_data(status))
+
+
+def parse_remind(text: str) -> Optional[tuple[str, Optional[str]]]:
+    """``(body, when)`` for a reminder drop, or None. ``when`` is the raw time
+    phrase ("tra qualche ora", "domani alle 9"), None if none was said."""
+    head = _REMIND_HEAD_RE.match(text or "")
+    if head is None:
+        return None
+    rest = text[head.end():]
+    linked = bool(re.match(r"\s*[:,;]", rest))
+    rest = rest.lstrip(" \t,:;.")
+    when: Optional[str] = None
+    tm = _WHEN_START_RE.match(rest)
+    if tm:
+        when = tm.group("when")
+        after = rest[tm.end():]
+        linked = linked or bool(re.match(r"\s*[:,;]", after))
+        rest = after.lstrip(" \t,:;.")
+    if _REMIND_SKIP_RE.match(rest):
+        return None
+    link = _REMIND_LINK_RE.match(rest)
+    if link:
+        rest = rest[link.end():]
+    elif not (linked or when):
+        return None  # "ricordami il latte" / "ricordami dove…": no body marker
+    body = _REMIND_TAIL_RE.sub("", rest).strip()
+    if not body or _REMIND_SKIP_RE.match(body):
+        return None
+    if when is None:
+        end = _WHEN_END_RE.search(body)
+        if end and end.start() > 0:
+            when, body = end.group("when"), body[: end.start()].strip()
+        else:
+            anywhere = _WHEN_ANY_RE.search(body)
+            if anywhere:
+                when = anywhere.group("when")
+    return body, (when.strip() if when else None)
 
 
 def _first_sentence(text: str, limit: int = 160) -> str:

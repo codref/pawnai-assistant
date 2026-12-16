@@ -20,8 +20,11 @@ ALERT_INTENT = "timer.alert"
 # How long an expired countdown stays on screen.
 EXPIRED_LINGER_S = 8.0
 
+# "ricordami tra dieci minuti" (no body) is a timer; with a body ("… di
+# chiamare Anna") pawn's note.remind takes it first, in raw_match.
 _TIMER_HINT_RE = re.compile(
-    r"\b(timer|conto alla rovescia|countdown|avvisami|avvisa mi|sveglia tra|remind me in)\b"
+    r"\b(timer|conto alla rovescia|countdown|avvisami|avvisa mi|sveglia tra"
+    r"|ricordami tra|ricordami fra|remind me in)\b"
 )
 
 

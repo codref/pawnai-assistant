@@ -35,3 +35,9 @@ it | nota, comprare il latte | note.drop
 en | note: call Anna about the quote | note.drop
 en | drop: ask for three quotes | note.drop
 it | note che cosa hai detto | -
+it | annota comprare il latte | note.drop
+it | ricordami tra qualche ora di chiamare Anna | note.remind
+it | ricordami di chiamare Anna domani alle 9 | note.remind
+en | remind me tomorrow at 9 to send the invoice | note.remind
+it | ricordami tra dieci minuti | timer.set
+it | ricordami dove ho parcheggiato | -

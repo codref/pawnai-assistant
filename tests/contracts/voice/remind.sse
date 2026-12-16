@@ -1,0 +1,5 @@
+event: answer
+data: {"content": "Ok, te lo ricordo domani alle 9:00.", "access": "chat", "controls": []}
+
+event: done
+data: {"conversation": "voice:contract", "run_id": null, "access": "chat"}

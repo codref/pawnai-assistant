@@ -875,8 +875,11 @@ class DropClient(FakeClient):
         self.speak, self.error = speak, error
         self.drops: list[dict[str, Any]] = []
 
-    def drop(self, text, *, device_id=None, lang="it"):
-        self.drops.append({"text": text, "device_id": device_id, "lang": lang})
+    def drop(self, text, *, device_id=None, lang="it", when=None):
+        row = {"text": text, "device_id": device_id, "lang": lang}
+        if when is not None:
+            row["when"] = when
+        self.drops.append(row)
         if self.error is not None:
             raise self.error
         return {"receipt": {"id": "d1", "duplicate": False}, "speak": self.speak}
@@ -890,6 +893,11 @@ class DropClient(FakeClient):
         ("drop: ask for three quotes", "ask for three quotes"),
         ("ok pawn, appunta: !task rivedere il budget", "!task rivedere il budget"),
         ("segna : dentista giovedì", "dentista giovedì"),
+        ("annota comprare il latte", "comprare il latte"),
+        ("ok pawn appunta rivedere il budget", "rivedere il budget"),
+        ("prendi nota che domani piove", "domani piove"),
+        ("take a note that the meeting moved", "the meeting moved"),
+        ("note down call the plumber", "call the plumber"),
     ],
 )
 def test_drop_posts_text_and_speaks_server_reply(env, said, text):
@@ -904,7 +912,10 @@ def test_drop_posts_text_and_speaks_server_reply(env, said, text):
     assert ctx.floor is None and not pawn.in_conversation  # no conversation opened
 
 
-@pytest.mark.parametrize("said", ["note che cosa hai detto", "nota", "prendi nota di questo"])
+@pytest.mark.parametrize(
+    "said",
+    ["note che cosa hai detto", "nota", "prendi nota di questo", "segna questo punto si chiama orto"],
+)
 def test_no_drop_without_colon_or_comma(env, said):
     _, router, pawn = env
     pawn.client = DropClient()
@@ -928,6 +939,82 @@ def test_drop_failure_says_a_short_line(env):
     ctx.lang = "en"
     res = router.handle("note: call Anna")
     assert res.reply == "I couldn't save the note."
+
+
+@pytest.mark.parametrize(
+    "said,lang,text,when",
+    [
+        ("ricordami tra qualche ora di chiamare Anna", "it", "chiamare Anna", "tra qualche ora"),
+        ("ricordami di chiamare Anna domani alle 9", "it", "chiamare Anna", "domani alle 9"),
+        ("Ricordami, tra un'ora e mezza, di spegnere il forno.", "it", "spegnere il forno", "tra un'ora e mezza"),
+        ("ricordami tra un paio d'ore di chiamare Anna", "it", "chiamare Anna", "tra un paio d'ore"),
+        ("ricordami domani alle 9 la riunione con Sean", "it", "la riunione con Sean", "domani alle 9"),
+        ("promemoria: comprare il latte", "it", "comprare il latte", None),
+        ("remind me tomorrow at 9 to send the invoice", "en", "send the invoice", "tomorrow at 9"),
+        ("remind me in 2 hours to call Anna", "en", "call Anna", "in 2 hours"),
+        ("remind me to call mom", "en", "call mom", None),
+    ],
+)
+def test_remind_posts_text_and_when(env, said, lang, text, when):
+    ctx, router, pawn = env
+    pawn.client = DropClient(speak="Ok, te lo ricordo alle 17:30.")
+    pawn.device_id = "dev-1"
+    ctx.lang = lang
+    res = router.handle(said)
+    assert res.intent == "note.remind" and res.source == "fastpath"
+    assert res.reply == "Ok, te lo ricordo alle 17:30."
+    # ``when`` is always sent ("" when no time was said): it makes the drop a reminder.
+    row = {"text": text, "device_id": "dev-1", "lang": lang, "when": when or ""}
+    assert pawn.client.drops == [row]
+    assert pawn.client.calls == []
+    assert ctx.floor is None and not pawn.in_conversation
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "ricordami tra dieci minuti",
+        "ricordami fra cinque minuti per favore",
+        "remind me in ten minutes",
+    ],
+)
+def test_remind_without_body_stays_a_timer(env, said):
+    _, router, pawn = env
+    pawn.client = DropClient()
+    assert router.classify(said).intent == "timer.set"
+
+
+@pytest.mark.parametrize(
+    "said", ["ricordami dove ho parcheggiato", "ricordami che ore sono", "ricordami", "remind me what I said"]
+)
+def test_no_remind_without_body(env, said):
+    _, router, pawn = env
+    pawn.client = DropClient()
+    assert router.classify(said).intent != "note.remind"
+
+
+def test_remind_failure_says_a_short_line(env):
+    ctx, router, pawn = env
+    pawn.client = DropClient(error=PawnError("HTTP 401: bad token", status=401))
+    res = router.handle("ricordami domani di pagare la bolletta")
+    assert res.intent == "note.remind"
+    assert res.reply == "Il server ha rifiutato la nota."
+
+
+def test_client_drop_sends_when_only_when_set(monkeypatch):
+    from pawn_assistant.commands.builtin.pawn.client import PawnClient
+
+    sent: list[tuple[str, str, Any]] = []
+    client = PawnClient("http://x")
+    monkeypatch.setattr(client, "_json", lambda method, path, body=None: sent.append((method, path, body)) or {})
+    client.drop("latte", device_id="dev-1", lang="it")
+    client.drop("chiamare Anna", lang="it", when="tra qualche ora")
+    client.drop("comprare il latte", lang="it", when="")
+    assert sent == [
+        ("POST", "/v1/assistants/drops", {"text": "latte", "lang": "it", "device_id": "dev-1"}),
+        ("POST", "/v1/assistants/drops", {"text": "chiamare Anna", "lang": "it", "when": "tra qualche ora"}),
+        ("POST", "/v1/assistants/drops", {"text": "comprare il latte", "lang": "it", "when": ""}),
+    ]
 
 
 def test_local_replier_sees_what_pawn_said():

@@ -151,14 +151,25 @@ class PawnClient:
             body["new"] = True
         return self._json("POST", "/v1/pawn/voice/session", body) or {}
 
-    def drop(self, text: str, *, device_id: Optional[str] = None, lang: str = "it") -> dict:
+    def drop(
+        self,
+        text: str,
+        *,
+        device_id: Optional[str] = None,
+        lang: str = "it",
+        when: Optional[str] = None,
+    ) -> dict:
         """Save one quick drop (``POST /v1/assistants/drops``): no model turn.
 
+        ``when`` (the raw spoken time phrase, "tra qualche ora") makes it a
+        reminder: the server resolves the time and later pushes a ``notify``.
         Returns ``{"receipt": {...}, "speak": "Annotato."}``.
         """
         body: dict[str, Any] = {"text": text, "lang": lang}
         if device_id:
             body["device_id"] = device_id
+        if when is not None:
+            body["when"] = when  # "" still makes it a reminder; the server picks the time
         return self._json("POST", "/v1/assistants/drops", body) or {}
 
     def models(self) -> list[str]:

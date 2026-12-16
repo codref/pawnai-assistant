@@ -40,6 +40,18 @@
       }
     },
     {
+      "file": "remind.sse",
+      "message": "ricordami domani alle 9 di chiamare Anna",
+      "progress": [],
+      "answer": {
+        "text": "Ok, te lo ricordo domani alle 9:00.",
+        "access": "chat",
+        "controls": [],
+        "display": null,
+        "run_id": null
+      }
+    },
+    {
       "file": "fallback.sse",
       "progress": [
         "Retrying with fallback@small…"

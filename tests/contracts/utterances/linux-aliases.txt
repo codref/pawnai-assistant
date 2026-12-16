@@ -5,3 +5,4 @@ core.cancel = cancel
 core.greeting = greeting
 core.help = help
 note.drop = note.drop
+note.remind = note.remind
