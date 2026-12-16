@@ -134,8 +134,33 @@ def _candidate_indices(preferred: Optional[int | str] = None) -> list[int]:
     return ordered
 
 
+def _ensure_combined_bus(device: str) -> None:
+    """Create the recorder's ``combined_io`` bus when it is requested but missing.
+
+    It is a runtime-only PulseAudio/PipeWire sink, so it vanishes on reboot or audio
+    server restart unless persisted.
+    """
+    try:
+        from pawnai_recorder.core import pulse_combined
+    except ImportError:
+        return
+    if not pulse_combined.is_combined(device) or _index_for_name(device) is not None:
+        return
+    try:
+        result = pulse_combined.create()
+    except pulse_combined.PulseError as exc:
+        logger.warning("could not create %s: %s", pulse_combined.SINK, exc.message)
+        return
+    logger.info("audio: %s", "; ".join(result.get("steps", [])))
+    # PortAudio snapshots the device list at init; rescan so the new monitor shows up.
+    sd._terminate()
+    sd._initialize()
+
+
 def resolve_device(device: Optional[int | str]) -> DeviceInfo:
     if device is not None:
+        if isinstance(device, str):
+            _ensure_combined_bus(device)
         info = sd.query_devices(device, "input")
         if isinstance(device, int):
             idx: Optional[int] = device
