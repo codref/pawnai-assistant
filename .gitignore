@@ -10,6 +10,8 @@ build/
 .mypy_cache/
 *.flac
 *.wav
+# Real captures the endpointing tests replay (tests/test_endpoint_replay.py).
+!tests/fixtures/audio/*.wav
 debug-audio/
 wakewords/
 pawn-assistant.yaml

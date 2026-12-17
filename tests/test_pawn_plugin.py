@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from pawn_assistant.commands import CommandContext, CommandRouter
-from pawn_assistant.commands.builtin.pawn import CHAT_WIDGET, KEYPAD_WIDGET, PawnCommand
+from pawn_assistant.commands.builtin.pawn import CHAT_WIDGET, KEYPAD_WIDGET, PawnCommand, readback
 from pawn_assistant.commands.builtin.pawn.client import PawnError, VoiceAnswer, iter_sse
 from pawn_assistant.commands.registry import CommandRegistry
 from pawn_assistant.pipeline.loop import State, WakeLoop
@@ -870,9 +870,11 @@ def test_empty_chain_keeps_the_old_unknown_reply():
 
 
 class DropClient(FakeClient):
-    def __init__(self, speak: str = "Annotato.", error: PawnError | None = None) -> None:
+    def __init__(
+        self, speak: str = "Annotato.", error: PawnError | None = None, reminders: bool = True
+    ) -> None:
         super().__init__()
-        self.speak, self.error = speak, error
+        self.speak, self.error, self.reminders = speak, error, reminders
         self.drops: list[dict[str, Any]] = []
 
     def drop(self, text, *, device_id=None, lang="it", when=None):
@@ -882,7 +884,10 @@ class DropClient(FakeClient):
         self.drops.append(row)
         if self.error is not None:
             raise self.error
-        return {"receipt": {"id": "d1", "duplicate": False}, "speak": self.speak}
+        receipt = {"id": "d1", "duplicate": False}
+        if when is not None and self.reminders:
+            receipt["remind_at"] = "2026-12-17T17:30:00"
+        return {"receipt": receipt, "speak": self.speak}
 
 
 @pytest.mark.parametrize(
@@ -892,8 +897,13 @@ class DropClient(FakeClient):
         ("Nota, comprare il latte.", "comprare il latte."),
         ("drop: ask for three quotes", "ask for three quotes"),
         ("ok pawn, appunta: !task rivedere il budget", "!task rivedere il budget"),
-        ("segna : dentista giovedì", "dentista giovedì"),
         ("annota comprare il latte", "comprare il latte"),
+        # What the ASR made of the verbs on 2026-12-17 (they went to the LLM).
+        ("Segnati Windows Server duemilasedici.", "Windows Server duemilasedici."),
+        ("Annotta di controllare le mail.", "controllare le mail."),
+        ("segnamelo, il codice è 4521", "il codice è 4521"),
+        # A time inside or a bare day up front is part of the note.
+        ("nota: la riunione di domani è spostata", "la riunione di domani è spostata"),
         ("ok pawn appunta rivedere il budget", "rivedere il budget"),
         ("prendi nota che domani piove", "domani piove"),
         ("take a note that the meeting moved", "the meeting moved"),
@@ -906,7 +916,7 @@ def test_drop_posts_text_and_speaks_server_reply(env, said, text):
     pawn.device_id = "dev-1"
     res = router.handle(said)
     assert res.intent == "note.drop" and res.source == "fastpath"
-    assert res.reply == "Annotato."
+    assert res.reply == f"Annotato: {readback(text)}."  # read back: you hear what was saved
     assert pawn.client.drops == [{"text": text, "device_id": "dev-1", "lang": "it"}]
     assert pawn.client.calls == []  # no voice turn
     assert ctx.floor is None and not pawn.in_conversation  # no conversation opened
@@ -928,7 +938,7 @@ def test_drop_inside_conversation_keeps_the_floor_and_skips_the_server_turn(env)
     router.handle("parliamo")
     key = pawn.conversation
     res = router.handle("nota: comprare il latte")
-    assert res.intent == "note.drop" and res.reply == "Già annotato."
+    assert res.intent == "note.drop" and res.reply == "Già annotato: comprare il latte."
     assert pawn.client.calls == []
     assert ctx.floor == "pawn" and pawn.conversation == key
 
@@ -953,6 +963,12 @@ def test_drop_failure_says_a_short_line(env):
         ("remind me tomorrow at 9 to send the invoice", "en", "send the invoice", "tomorrow at 9"),
         ("remind me in 2 hours to call Anna", "en", "call Anna", "in 2 hours"),
         ("remind me to call mom", "en", "call mom", None),
+        ("Ricordasmi di buttare Windows.", "it", "buttare Windows", None),  # went to `cancel`
+        ("ricorda mi di comprare il pane", "it", "comprare il pane", None),
+        # A note with a time is a reminder; its text stays as said.
+        ("Annotta di controllare le mail domani.", "it", "controllare le mail domani.", "domani"),
+        ("segna : dentista giovedì", "it", "dentista giovedì", "giovedì"),
+        ("annota alle 9 chiamare Anna", "it", "alle 9 chiamare Anna", "alle 9"),
     ],
 )
 def test_remind_posts_text_and_when(env, said, lang, text, when):
@@ -999,6 +1015,49 @@ def test_remind_failure_says_a_short_line(env):
     res = router.handle("ricordami domani di pagare la bolletta")
     assert res.intent == "note.remind"
     assert res.reply == "Il server ha rifiutato la nota."
+
+
+def test_reminder_the_server_ignored_is_said_not_hidden(env):
+    # pawn-server without the reminder code: it saves the text, sets no time.
+    ctx, router, pawn = env
+    pawn.client = DropClient(reminders=False)
+    res = router.handle("ricordami tra un po' di buttare la pasta")
+    assert res.intent == "note.remind"
+    assert pawn.client.drops[0]["when"] == "tra un po'"
+    assert res.reply == "Annotato: buttare la pasta. Ma il server non ha impostato il promemoria."
+
+
+def test_duplicate_reminder_keeps_the_server_line(env):
+    ctx, router, pawn = env
+    client = DropClient(speak="Promemoria già impostato.", reminders=False)
+    client.drop = lambda text, **kw: {"receipt": {"duplicate": True}, "speak": "Promemoria già impostato."}
+    pawn.client = client
+    assert router.handle("ricordami di buttare la pasta").reply == "Promemoria già impostato."
+
+
+def test_model_picked_drop_uses_the_words_not_the_slot(env):
+    ctx, router, pawn = env
+    pawn.client = DropClient()
+    ctx.utterance = "Segnati Windows Server duemilasedici."
+    pawn.drop({"text": "Segnati Windows Server duemilasedici."}, ctx)
+    assert pawn.client.drops[-1]["text"] == "Windows Server duemilasedici."
+    ctx.utterance = "hmm tienimi a mente Windows Server"  # no head the parser knows
+    pawn.drop({"text": "Segnati Windows Server"}, ctx)
+    assert pawn.client.drops[-1]["text"] == "Windows Server"
+
+
+def test_model_picked_remind_strips_the_head_from_its_slot(env):
+    ctx, router, pawn = env
+    pawn.client = DropClient()
+    ctx.utterance = "mi raccomando non scordarti la pasta"
+    pawn.remind({"text": "Ricordami di buttare la pasta", "when": ""}, ctx)
+    assert pawn.client.drops[-1]["text"] == "buttare la pasta"
+
+
+def test_readback_is_short_and_clean():
+    assert readback("!task rivedere il budget.") == "rivedere il budget"
+    long = " ".join(f"w{i}" for i in range(20))
+    assert readback(long) == " ".join(f"w{i}" for i in range(12)) + "…"
 
 
 def test_client_drop_sends_when_only_when_set(monkeypatch):

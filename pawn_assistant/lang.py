@@ -60,11 +60,13 @@ LANG_ALIASES: dict[str, str] = {
 DEFAULT_ASR_PROMPTS: dict[str, str] = {
     "it": (
         "Comandi vocali: che ore sono, che giorno è oggi, imposta un timer "
-        "di cinque minuti, quanto manca al timer, annulla il timer."
+        "di cinque minuti, quanto manca al timer, annulla il timer, "
+        "annota, segnati, ricordami di, promemoria."
     ),
     "en": (
         "Voice commands: what time is it, what day is it today, set a timer "
-        "for five minutes, how long is left on the timer, cancel the timer."
+        "for five minutes, how long is left on the timer, cancel the timer, "
+        "note down, remind me to."
     ),
     "fr": (
         "Commandes vocales : quelle heure est-il, quel jour sommes-nous, mets un "

@@ -159,3 +159,42 @@ Run `serve` in the app's Terminal panel so the log is readable live, then:
 * Non-phrased replies are spoken sentence by sentence (first audio sooner).
 * Tests: `tests/test_long_speech.py` (scenarios + guard over every plugin
   phrase), `tests/test_journal.py`.
+
+## As built (2), 2026-12-17: endpointing on real mics
+
+Long phrases still failed. This time the cause came from the recordings
+themselves (`pawn-assistant replay`, below), not from guesses. **On a quiet
+mic Silero under-counts speech.** The laptop's internal mic peaks at about
+0.04, and Silero scores most of that voice at 0.2–0.45, under the 0.45 bar.
+Soft speech then counted as silence, so turns were cut mid-phrase. Worse, a
+turn with less than `min_speech_ms` of *counted* speech could never end on a
+pause. It held the mic until the 30 s cap: 27 s on one follow-up, 20 s on a
+"che ore sono" on the Jabra.
+
+Rules now (`pipeline/loop.py`, `pipeline/level.py`):
+
+* **Level normalisation for the VAD** (`vad.normalize`, cap
+  `vad.normalize_max_gain_db` 24). The voice level is learned from the wake
+  word (second-loudest frame of the last ~1.3 s), then from latched speech.
+  Gain is never below 1×. Silence and room noise do not set it. ASR input is
+  peak-normalised too (`asr.normalize`). On the 17 Dec laptop capture, the
+  voice the VAD hears goes from 3.2 s to 6.9 s.
+* **Hysteresis**: a turn starts at `vad.threshold` (0.45) and stays speech
+  down to `vad.neg_threshold` (0.25).
+* **A latched turn always ends on the pause.** Under `min_speech_ms` of voice
+  *and* of loud frames (≥ `energy_speech_db`), it is a blip: the mic
+  un-latches and keeps listening, and the audio is kept. If the listen window
+  ends with only blips, the window goes to ASR and is judged like a
+  follow-up, so noise words are dropped. It no longer waits for the cap.
+* **Every close is logged**: `turn end: silence|cap|window after N s (voice,
+  loud, vad gain)` in `serve.log`, and `mic: closed on …` in `pawn-assistant
+  turns`.
+* **Replay**: `pawn-assistant replay debug-audio/<x>_utt.wav --wake
+  debug-audio/<y>_wake_*.wav [--floor] [--followup --listen-s N]` shows where
+  the mic closes and why, using the real VAD. The captures behind these rules
+  are tests (`tests/fixtures/audio`, `tests/test_endpoint_replay.py`).
+
+Still open: a pause longer than `silence_end_long_ms` (1.6 s) ends a turn. On
+17 Dec a reminder list was continued after a ~4 s pause. A pause that long is
+a new turn by design. The dictation window that tried to bridge it was
+removed: it added a beep and a wait to every note.

@@ -37,6 +37,16 @@ class Settings:
     wake_threshold: float = 0.4
     stir_threshold: float = 0.2
     vad_threshold: float = 0.45
+    # Once speech is latched, a frame keeps counting as speech down to this
+    # Silero score (hysteresis): a soft syllable is not a pause.
+    vad_neg_threshold: float = 0.25
+    # Give the VAD your voice at a normal level (quiet mics score low). Learned
+    # from the wake word and your speech; the audio kept for ASR is untouched
+    # unless asr_normalize.
+    vad_normalize: bool = True
+    vad_normalize_max_gain_db: float = 24.0
+    # Peak-normalise each utterance before ASR (quiet mics), same gain cap.
+    asr_normalize: bool = True
     # Peak dBFS above this counts as speech even if Silero is unsure.
     energy_speech_db: float = -28.0
     # Trailing silence after real speech before ending the turn.
@@ -52,7 +62,9 @@ class Settings:
     speech_wait_ms: int = 8_000
     # Consecutive speech needed before latching "heard speech" (filters wake tail).
     speech_start_ms: int = 240
-    # Do not end on silence until this much confirmed speech has been heard.
+    # Less counted speech than this when the pause ends the turn: a blip
+    # (cough, click). It still ends on silence — never waits for the cap — and
+    # goes to ASR only if it is a reply in a follow-up listen.
     min_speech_ms: int = 400
     # After beep, ignore energy fallback this long (wake-word echo / room).
     post_wake_arm_ms: int = 400
@@ -83,7 +95,8 @@ class Settings:
     # Biases decoding toward the command vocabulary. Empty = no prompt.
     asr_initial_prompt: str = (
         "Comandi vocali: che ore sono, che giorno è oggi, imposta un timer "
-        "di cinque minuti, quanto manca al timer, annulla il timer."
+        "di cinque minuti, quanto manca al timer, annulla il timer, "
+        "annota, segnati, ricordami di, promemoria."
     )
     # Let faster-whisper's own Silero pass cut leading/trailing non-speech.
     asr_vad_filter: bool = True
@@ -301,6 +314,10 @@ YAML_KEYS: dict[tuple[str, str], str] = {
     ("wake", "harvest_max"): "wake_harvest_max",
     ("wake", "auto_update"): "wake_auto_update",
     ("vad", "threshold"): "vad_threshold",
+    ("vad", "neg_threshold"): "vad_neg_threshold",
+    ("vad", "normalize"): "vad_normalize",
+    ("vad", "normalize_max_gain_db"): "vad_normalize_max_gain_db",
+    ("asr", "normalize"): "asr_normalize",
     ("vad", "energy_speech_db"): "energy_speech_db",
     ("vad", "silence_end_ms"): "silence_end_ms",
     ("vad", "max_utterance_ms"): "max_utterance_ms",

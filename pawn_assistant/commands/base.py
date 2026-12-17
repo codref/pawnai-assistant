@@ -149,6 +149,9 @@ class CommandContext:
     # "stop"), and the loop re-opens the mic after each reply.
     floor: Optional[str] = None
     floor_listen_ms: float = 8000.0  # follow-up listen window before on_floor_timeout
+    # True while a turn typed in the HUD dock runs: the mic does not re-open
+    # after it, so a command must not wait for more speech (no parking).
+    typed: bool = False
     # Recent exchanges from every reply backend (pawn, local model, commands
     # answered mid-conversation): the local model's context.
     dialog: Dialog = field(default_factory=Dialog)

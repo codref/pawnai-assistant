@@ -131,3 +131,26 @@ If no assistant takes it within 15 s, it goes to ntfy / Matrix.
   confirmation), `drops_impl.ingest_reminder`, and in `drops.py` the
   `reminders` loop (`claim_due`, `deliver_reminder`). Agent tools
   `note_drop --remind-at/--when` and `drops_list`.
+
+## Linux client notes (pawnai-assistant, 2026-12-17)
+
+Not part of the canonical spec above. This is how this client applies it:
+
+- **Tolerant heads.** The local grammar takes the verbs' clitic forms and ASR
+  slips: `segnati`, `segnamelo`, `annotami`, `annotta`, `appuntati`;
+  `ricordasmi`, `ricorda mi`. These used to fall to the intent model, which
+  was slow (26 s once), kept the head in the text, or picked `cancel`.
+- **Words over slots.** When the intent model picks `note.drop` /
+  `note.remind`, text and time are re-parsed from the utterance, and the
+  model's slot is only a fallback with its head stripped.
+- **A note with a time is a reminder.** A drop that *ends* with a time phrase
+  ("annota di controllare le mail domani"), or *starts* with a clock or
+  relative time ("annota alle 9 …"), is posted with `when`. The text stays as
+  said. A bare day up front ("prendi nota che domani piove") or a time
+  mid-sentence stays a plain note.
+- **Read-back.** A drop is confirmed with its text: "Annotato: comprare il
+  latte." (≤ 12 words). A reminder uses the server's `speak`.
+- **No reminder set.** If `when` was sent but the receipt has no `remind_at`
+  (a server without the reminder code), the client says so ("Ma il server
+  non ha impostato il promemoria.") and logs a warning.
+- Notes are saved at once: no listening window after a note.

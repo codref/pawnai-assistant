@@ -72,7 +72,10 @@ SCHEMA = Schema(
             F("auto_update", "bool", False, "Run pawn-server's published wake model and threshold (needs `device register`)."),
         )),
         Section("vad", "Voice activity", group="Listening", help="When an utterance starts and ends.", fields=(
-            F("threshold", "float", 0.45, "Silero speech probability.", apply="live", min=0.05, max=0.95, step=0.01),
+            F("threshold", "float", 0.45, "Silero speech probability needed to start an utterance.", apply="live", min=0.05, max=0.95, step=0.01),
+            F("neg_threshold", "float", 0.25, "Once you are talking, still speech down to this score (soft syllables are not a pause).", apply="live", min=0.05, max=0.95, step=0.01),
+            F("normalize", "bool", True, "Give the VAD your voice at a normal level (quiet mics score low). Learned from the wake word."),
+            F("normalize_max_gain_db", "float", 24.0, "Most gain the level normaliser may add (VAD and ASR).", min=0, max=40, step=1, unit="dB", advanced=True),
             F("energy_speech_db", "float", -28.0, "Peak level that can start an utterance when Silero is shy. Raise toward -25 on hot mics.", apply="live", min=-80, max=0, step=1, unit="dBFS"),
             F("silence_end_ms", "int", 900, "Trailing silence that ends your turn. 800–1000 feels calm.", apply="live", min=200, max=5000, step=50, unit="ms"),
             F("max_utterance_ms", "int", 10000, "Longest listen window.", apply="live", min=1000, max=60000, step=500, unit="ms"),
@@ -81,7 +84,7 @@ SCHEMA = Schema(
             F("max_utterance_long_ms", "int", 30000, "Longest listen window for a long turn.", apply="live", min=1000, max=120000, step=1000, unit="ms"),
             F("speech_wait_ms", "int", 8000, "Give up if nothing is said after the wake.", apply="live", min=1000, max=30000, step=500, unit="ms"),
             F("speech_start_ms", "int", 240, "Speech needed before the start latches (filters the wake word's echo).", apply="live", min=0, max=2000, step=20, unit="ms"),
-            F("min_speech_ms", "int", 400, "Speech needed before silence can end the turn.", apply="live", min=0, max=5000, step=50, unit="ms"),
+            F("min_speech_ms", "int", 400, "Less voice than this before a pause is a blip (cough, click): the mic keeps listening.", apply="live", min=0, max=5000, step=50, unit="ms"),
             F("post_wake_arm_ms", "int", 400, "After the beep, ignore the energy fallback this long.", apply="live", min=0, max=3000, step=50, unit="ms"),
             F("head_trim_ms", "int", 400, "Cut from the head of each utterance (beep leakage).", apply="live", min=0, max=2000, step=50, unit="ms"),
             F("max_followup_turns", "int", 6, "Conversation turns in a row without the wake word (stops noise loops). 0 = no cap.", apply="live", min=0, max=50, step=1),
@@ -129,6 +132,7 @@ SCHEMA = Schema(
             F("compute_type", "enum", "int8", "Quantization.", options=("int8", "int8_float32", "float32"), advanced=True),
             F("idle_unload_s", "float", 60.0, "Unload Whisper after idle. 0 = keep loaded.", min=0, max=86400, step=10, unit="s"),
             F("initial_prompt", "text", _PROMPT, "Biases decoding toward your commands. Empty = off."),
+            F("normalize", "bool", True, "Peak-normalise each utterance before ASR (quiet mics).", apply="live"),
             F("vad_filter", "bool", True, "faster-whisper's own speech filter.", advanced=True),
         )),
         Section("asr.streaming", "Streaming ASR (zipformer)", group="Understanding", fields=(

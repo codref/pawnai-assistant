@@ -285,3 +285,17 @@ def test_overflow_without_a_conversation_is_an_ordinary_command():
     _feed(loop, QUIET, 22)
     loop._asr_thread.join(timeout=3.0)
     assert len(ran) == 1 and len(ran[0].split()) == 3
+
+
+def test_short_blip_then_silence_does_not_hold_until_the_cap():
+    # A click or breath latches "speech" but is under min_speech_ms: the pause
+    # after it must not wait for the 30 s cap — the listen window applies.
+    owner = _Owner()
+    loop = _loop(owner)
+    assert loop.settings.min_speech_ms > 4 * 80
+    _feed(loop, SPEECH, 4)  # 320 ms blip
+    assert loop._heard_speech
+    _feed(loop, QUIET, 30)  # 2.4 s of silence (window is 2 s)
+    _settle(loop)
+    assert owner.timeouts == 1
+    assert owner.parked == []  # nothing transcribed from the blip

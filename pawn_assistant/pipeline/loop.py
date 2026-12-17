@@ -42,6 +42,7 @@ from pawn_assistant.pipeline.streaming_asr import (
     resolve_model_files,
 )
 from pawn_assistant.pipeline.journal import TurnJournal
+from pawn_assistant.pipeline.level import LevelTracker, normalize_peak
 from pawn_assistant.pipeline.vad import SileroVAD
 from pawn_assistant.pipeline.wake import WakeDetector
 from pawn_assistant.wake_train.harvest import WakeHarvester, resolve_harvest_root
@@ -158,6 +159,13 @@ class WakeLoop:
     _overflow = False
     _overflow_since = 0.0
     _overflow_texts: Optional[list[str]] = None
+    # Endpointing (see _handle_frame): voice level for the VAD, loud frames
+    # since the latch, un-latched blips this listen, why the listen ended.
+    level: Optional[LevelTracker] = None
+    _energy_total_ms = 0.0
+    _blips = 0
+    _blip_turn = False
+    _end_info: Optional[dict[str, Any]] = None
 
     def __init__(
         self,
@@ -186,6 +194,10 @@ class WakeLoop:
         self.gain = InputGain(self.capture, control=settings.gain_control)
         self.wake = WakeDetector(settings.wake_model)
         self.vad = SileroVAD(threshold=settings.vad_threshold)
+        self.level = LevelTracker(
+            max_gain_db=float(settings.vad_normalize_max_gain_db),
+            enabled=bool(settings.vad_normalize),
+        )
         # Remote-first models (pawn-server edge) with local fallback: while the
         # server answers, Whisper / Qwen / Piper never load in this process.
         self.remote = RemoteHub.from_settings(settings)
@@ -854,7 +866,11 @@ class WakeLoop:
                         "language": self._lang(),
                     }
                 )
-                self._run_command(text)
+                self.ctx.typed = True
+                try:
+                    self._run_command(text)
+                finally:
+                    self.ctx.typed = False
             except Exception as exc:  # noqa: BLE001
                 logger.exception("typed prompt failed")
                 self._emit_event({"type": "event", "name": "fault", "message": f"prompt: {exc}"})
@@ -873,9 +889,17 @@ class WakeLoop:
         except Exception:  # noqa: BLE001
             logger.exception("on_meter failed")
 
-    def _is_speech_frame(self, frame: np.ndarray, *, allow_energy: bool = True) -> bool:
-        self._vad_prob = self.vad.prob(frame)
-        if self._vad_prob >= self.settings.vad_threshold:
+    def _is_speech_frame(
+        self, frame: np.ndarray, *, allow_energy: bool = True, latched: bool = False
+    ) -> bool:
+        level = getattr(self, "level", None)
+        self._vad_prob = self.vad.prob(level.apply(frame) if level is not None else frame)
+        # Hysteresis: starting needs the full threshold; once you are talking a
+        # softer syllable (down to vad_neg_threshold) is still speech, not a pause.
+        threshold = self.settings.vad_threshold
+        if latched:
+            threshold = min(threshold, float(getattr(self.settings, "vad_neg_threshold", threshold)))
+        if self._vad_prob >= threshold:
             return True
         if not allow_energy:
             return False
@@ -899,6 +923,10 @@ class WakeLoop:
         self._heard_speech = False
         self._speech_run_ms = 0.0
         self._speech_total_ms = 0.0
+        self._energy_total_ms = 0.0
+        self._blips = 0
+        self._blip_turn = False
+        self._end_info = None
         self._listen_since = 0.0
         self._vad_prob = 0.0
         self._wake_score = 0.0
@@ -983,6 +1011,9 @@ class WakeLoop:
         self._end_barge_window()
 
         if self._state in (State.IDLE, State.STIR):
+            level = getattr(self, "level", None)
+            if level is not None:
+                level.observe_idle(frame)
             if muted or self.wake_paused:
                 # Paused from the HUD / tray: not even scored (saves the model's CPU too).
                 self._wake_score = 0.0
@@ -1011,6 +1042,8 @@ class WakeLoop:
             self._silence_ms = 0.0
             self._speech_run_ms = 0.0
             self._speech_total_ms = 0.0
+            self._energy_total_ms = 0.0
+            self._blips = 0
             self._heard_speech = False
             self._listen_since = time.monotonic()
             self._park_head = True  # this listen opened with a beep
@@ -1033,7 +1066,7 @@ class WakeLoop:
             # Before arm: Silero only (skip energy — wake-word echo is loud).
             # After speech latched: VAD-only so room noise cannot prolong the turn.
             allow_energy = armed and not self._heard_speech
-            speech = self._is_speech_frame(frame, allow_energy=allow_energy)
+            speech = self._is_speech_frame(frame, allow_energy=allow_energy, latched=self._heard_speech)
             if not armed:
                 # Still fill VAD meters, but never latch speech on the wake tail.
                 speech = False
@@ -1055,6 +1088,9 @@ class WakeLoop:
                     )
                 if self._heard_speech:
                     self._speech_total_ms += frame_ms
+                    level = getattr(self, "level", None)
+                    if level is not None and self._vad_prob >= self.settings.vad_threshold:
+                        level.observe_speech(frame)
                     self._set_state(State.LISTEN)
             elif self._heard_speech:
                 self._speech_run_ms = 0.0
@@ -1064,8 +1100,38 @@ class WakeLoop:
                 self._speech_run_ms = 0.0
                 self._silence_ms = 0.0
                 self._set_state(State.LISTEN)
+            if self._heard_speech and self._last_peak >= self.settings.energy_speech_db:
+                self._energy_total_ms = getattr(self, "_energy_total_ms", 0.0) + frame_ms
+
+            if (
+                self._heard_speech
+                and self._silence_ms >= self._silence_end_ms()
+                and self._is_blip()
+            ):
+                # A cough, a click, the beep's echo — then a full pause. Not a
+                # turn yet: un-latch and keep listening (the audio is kept, so
+                # a quiet start the VAD missed still reaches the ASR).
+                logger.info(
+                    "speech blip (%.0f ms voice, %.0f ms loud) then silence — still listening",
+                    self._speech_total_ms,
+                    getattr(self, "_energy_total_ms", 0.0),
+                )
+                self._heard_speech = False
+                self._speech_total_ms = 0.0
+                self._energy_total_ms = 0.0
+                self._silence_ms = 0.0
+                self._blips = getattr(self, "_blips", 0) + 1
+                self._set_state(State.LISTEN)
 
             if not self._heard_speech and utterance_ms >= self._listen_wait_ms:
+                if getattr(self, "_blips", 0) and not self._parked_listen():
+                    # Only blips in the whole window: let the ASR judge what
+                    # they were instead of throwing the audio away.
+                    self._end_info = self._end_note("window", utterance_ms)
+                    logger.info("listen window over after %d blip(s) — transcribing it", self._blips)
+                    self._blip_turn = True
+                    self._begin_transcribe()
+                    return
                 if self._followup and self._park_busy():
                     return  # parked chunks still transcribing: the pause counts once they land
                 if self._followup:
@@ -1102,12 +1168,19 @@ class WakeLoop:
                 self._return_to_idle()
                 return
 
-            can_end = (
-                self._heard_speech
-                and self._speech_total_ms >= self.settings.min_speech_ms
-                and self._silence_ms >= self._silence_end_ms()
-            )
+            # A latched turn always ends on a pause (blips were un-latched
+            # above): nothing waits for the length cap because a counter fell short.
+            can_end = self._heard_speech and self._silence_ms >= self._silence_end_ms()
             if can_end or utterance_ms >= self._max_utterance_ms():
+                self._end_info = self._end_note("silence" if can_end else "cap", utterance_ms)
+                logger.info(
+                    "turn end: %s after %.1f s (voice %.0f ms, loud %.0f ms, vad gain %+.1f dB)",
+                    self._end_info["end"],
+                    utterance_ms / 1000.0,
+                    self._speech_total_ms,
+                    getattr(self, "_energy_total_ms", 0.0),
+                    self._end_info.get("gain_db", 0.0),
+                )
                 if self._parked_listen():
                     self._park_chunk()
                 elif self._overflow or (not can_end and self._heard_speech):
@@ -1206,6 +1279,26 @@ class WakeLoop:
             self.stream_asr.cancel()
         self._streaming = False
 
+    def _is_blip(self) -> bool:
+        """Too little to be a turn: under min_speech_ms of voice *and* of loud frames."""
+        floor = float(self.settings.min_speech_ms)
+        return (
+            self._speech_total_ms < floor
+            and float(getattr(self, "_energy_total_ms", 0.0)) < floor
+        )
+
+    def _end_note(self, why: str, utterance_ms: float) -> dict[str, Any]:
+        """Why this listen ended, for the log and the turn journal."""
+        level = getattr(self, "level", None)
+        return {
+            "end": why,
+            "listen_ms": round(utterance_ms),
+            "voice_ms": round(self._speech_total_ms),
+            "loud_ms": round(float(getattr(self, "_energy_total_ms", 0.0))),
+            "blips": int(getattr(self, "_blips", 0)),
+            "gain_db": level.gain_db if level is not None else 0.0,
+        }
+
     def _silence_end_ms(self) -> float:
         if getattr(self, "_streaming", False) and self.stream_asr is not None:
             override = self.stream_asr.cfg.silence_end_ms
@@ -1235,6 +1328,8 @@ class WakeLoop:
                 return result, "zipformer"
             else:
                 logger.info("streaming result empty — Whisper fallback")
+        if getattr(self.settings, "asr_normalize", False):
+            audio = normalize_peak(audio, float(self.settings.vad_normalize_max_gain_db))
         return self.asr.transcribe(audio, sample_rate=self.settings.sample_rate), "whisper"
 
     def _stream_final_ok(self) -> bool:
@@ -1263,6 +1358,11 @@ class WakeLoop:
 
     def _on_wake(self) -> None:
         logger.info("wake detected score=%.3f", self._wake_score)
+        level = getattr(self, "level", None)
+        if level is not None:
+            level.on_wake()
+            if level.gain_db:
+                logger.info("voice level %.3f → vad gain %+.1f dB", level.speech_peak or 0.0, level.gain_db)
         harvest = self._harvest()
         if harvest is not None:
             harvest.on_wake(self._wake_score)
@@ -1331,7 +1431,9 @@ class WakeLoop:
 
     def _begin_transcribe(self) -> None:
         streamed = bool(getattr(self, "_streaming", False))
-        followup = bool(getattr(self, "_followup", False))
+        # A window of blips is judged like a follow-up: noise words are dropped.
+        followup = bool(getattr(self, "_followup", False)) or bool(getattr(self, "_blip_turn", False))
+        end_info = getattr(self, "_end_info", None)
         self._streaming = False  # the worker owns the stream from here
         audio = self._utt_audio_16k()
         self._utterance = []
@@ -1395,6 +1497,7 @@ class WakeLoop:
                             "language": lang,
                             "detected": getattr(result, "language", None),
                             "language_prob": round(float(getattr(result, "language_prob", 0.0) or 0.0), 3),
+                            **({"end": end_info} if end_info else {}),
                         }
                     )
                     noise_reason = (
@@ -1620,6 +1723,8 @@ class WakeLoop:
         self._silence_ms = 0.0
         self._speech_run_ms = 0.0
         self._speech_total_ms = 0.0
+        self._energy_total_ms = 0.0
+        self._blips = 0
         self._heard_speech = False
         self._listen_since = time.monotonic() - self.settings.post_wake_arm_ms / 1000.0
         self._listen_wait_ms = max(1000.0, float(self.ctx.floor_listen_ms))

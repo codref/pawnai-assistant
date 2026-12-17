@@ -112,7 +112,12 @@ _READ_RE = re.compile(
 # whitespace, since ASR rarely writes the colon. Matched on the raw text
 # because normalisation strips punctuation.
 _DROP_NOUNS = r"nota|note|drop"
-_DROP_VERBS = r"appunta|annota|segna|prendi\s+nota|take\s+a\s+note|note\s+down"
+# Verbs with their clitic forms ("segnati", "annotamelo") and the ASR's
+# doubled consonant ("annotta"): heard on the laptop mic, 2026-12-17.
+_DROP_VERBS = (
+    r"(?:appunta|annott?a|segna)(?:ti|mi|telo|melo|lo)?"
+    r"|prendi\s+nota|take\s+a\s+note|note\s+down"
+)
 _DROP_PREFIXES = rf"{_DROP_VERBS}|{_DROP_NOUNS}"
 _HEAD = r"^\s*(?:(?:ok|okay|ehi|hey|pawn|jarvis)\b[\s,.!]*)*"
 _DROP_RE = re.compile(
@@ -129,15 +134,26 @@ _DROP_LOOSE_SKIP_RE = re.compile(
     re.IGNORECASE,
 )
 # Lenient form for an LLM-picked note.drop with no slot: strip a bare prefix.
-_DROP_LOOSE_RE = re.compile(rf"^\s*(?:{_DROP_PREFIXES})\b[\s:,.]*", re.IGNORECASE)
+_DROP_LOOSE_RE = re.compile(
+    _HEAD + rf"(?:{_DROP_PREFIXES})\b[\s:,.]*(?:(?:che|di|that)\s+)?", re.IGNORECASE
+)
+# A model's note.remind slot can still start with the head ("Ricordami di …").
+_REMIND_STRIP_RE = re.compile(
+    _HEAD + r"(?:ricordamelo|ricorda(?:\w{0,2}|\s)mi|promemoria|remind\s+me|reminder)\b[\s:,.]*"
+    r"(?:(?:di|che|to|that|about)\s+|d['’]\s*)?",
+    re.IGNORECASE,
+)
+# Spoken read-back of a saved note: at most this many words.
+_READBACK_WORDS = 12
 
 # Reminder drop: "ricordami tra qualche ora di chiamare Anna", "remind me
 # tomorrow at 9 to send the invoice". Only with a body: after di/che/to/that
 # (or a colon), or after a time phrase. "Ricordami tra dieci minuti" has none
 # and stays timer.set. The time phrase goes to pawn-server raw (``when``); the
 # server resolves it.
+# "ricordami" and what the ASR makes of it ("ricordasmi", "ricorda mi").
 _REMIND_HEAD_RE = re.compile(
-    _HEAD + r"(?:ricordamelo|ricordami|ricordarmi|promemoria|remind\s+me|reminder)\b",
+    _HEAD + r"(?:ricordamelo|ricorda(?:\w{0,2}|\s)mi|promemoria|remind\s+me|reminder)\b",
     re.IGNORECASE,
 )
 _N_IT = (
@@ -464,12 +480,14 @@ class PawnCommand(Command):
         if remind is not None:
             body, when = remind
             return FastMatch("note.remind", {"text": body, "when": when}, 1.0)
-        m = _DROP_RE.match(text or "")
-        if m is None:
+        drop = parse_drop(text)
+        if drop is None:
             return None
-        if m.group("loose") and _DROP_LOOSE_SKIP_RE.match(m.group("text")):
-            return None
-        return FastMatch("note.drop", {"text": m.group("text")}, 1.0)
+        body, when = drop
+        if when is not None:
+            # "annota di controllare le mail domani": a note with a time is a reminder.
+            return FastMatch("note.remind", {"text": body, "when": when}, 1.0)
+        return FastMatch("note.drop", {"text": body}, 1.0)
 
     def opener(self, norm: str, text: str) -> Optional[FastMatch]:
         """Long utterances that start with "ti racconto…" / "facciamo una
@@ -557,12 +575,17 @@ class PawnCommand(Command):
     )
     def drop(self, slots: dict[str, Any], ctx: CommandContext) -> str:
         """Save a quick drop on pawn-server: no model turn, no conversation."""
-        text = str(slots.get("text") or "").strip()
-        if not text:  # LLM pick without the slot: take the utterance itself
-            text = _DROP_LOOSE_RE.sub("", ctx.utterance or "", count=1).strip()
+        # The words as heard beat a model's slot (it kept "Segnati …" in the text).
+        parsed = parse_drop(ctx.utterance or "")
+        if parsed is not None:
+            text, when = parsed
+        else:
+            text = str(slots.get("text") or "").strip() or (ctx.utterance or "")
+            text = _DROP_LOOSE_RE.sub("", text, count=1).strip()
+            when = split_when(text)[1] if text else None
         if not text:
             return ctx.t("Cosa devo annotare?", "What should I note?")
-        return self._post_drop(text, None, ctx)
+        return self._post_drop(text, when, ctx)
 
     @intent(
         "note.remind",
@@ -576,12 +599,14 @@ class PawnCommand(Command):
     )
     def remind(self, slots: dict[str, Any], ctx: CommandContext) -> str:
         """Save a reminder drop: pawn-server resolves ``when`` and later pushes a ``notify``."""
-        text = str(slots.get("text") or "").strip()
-        when = str(slots.get("when") or "").strip() or None
-        if not text:  # LLM pick without the slot: parse the utterance itself
-            parsed = parse_remind(ctx.utterance or "")
-            if parsed is not None:
-                text, when = parsed[0], when or parsed[1]
+        # The words as heard first (also covers the fast path's own slots);
+        # a model's slots only when the utterance does not parse.
+        parsed = parse_remind(ctx.utterance or "") or parse_drop(ctx.utterance or "")
+        if parsed is not None and parsed[0]:
+            text, when = parsed[0], parsed[1] or str(slots.get("when") or "").strip() or None
+        else:
+            text = _REMIND_STRIP_RE.sub("", str(slots.get("text") or "").strip(), count=1).strip()
+            when = str(slots.get("when") or "").strip() or None
         if not text:
             return ctx.t("Cosa devo ricordarti?", "What should I remind you of?")
         # Always send ``when`` ("" = no time said): it is what makes the server
@@ -604,8 +629,25 @@ class PawnCommand(Command):
             if exc.status == 401:
                 return ctx.t("Il server ha rifiutato la nota.", "The server refused the note.")
             return ctx.t("Non riesco a salvare la nota.", "I couldn't save the note.")
-        speak = str((out or {}).get("speak") or "").strip()
-        return speak or ctx.t("Annotato.", "Noted.")
+        return self._drop_ack(out or {}, text, when, ctx)
+
+    def _drop_ack(self, out: dict[str, Any], text: str, when: Optional[str], ctx: CommandContext) -> str:
+        """What to say once the drop is saved: the note read back, or the reminder's time."""
+        receipt = out.get("receipt") or {}
+        speak = str(out.get("speak") or "").strip()
+        said = readback(text)
+        if when is not None:
+            if receipt.get("remind_at") or receipt.get("duplicate"):
+                return speak or ctx.t("Promemoria impostato.", "Reminder set.")
+            # The server took the note but ignored ``when``: say so, or the
+            # user waits for a reminder that will never come.
+            logger.warning("pawn drop: sent when=%r but no reminder was set (pawn-server without reminders?)", when)
+            return ctx.t(
+                f"Annotato: {said}. Ma il server non ha impostato il promemoria.",
+                f"Noted: {said}. But the server didn't set the reminder.",
+            )
+        ack = (speak or ctx.t("Annotato.", "Noted.")).rstrip(" .!")
+        return f"{ack}: {said}." if said else f"{ack}."
 
     def ask(self, text: str, ctx: CommandContext) -> Optional[str]:
         """Reply-chain entry: one turn on the rolling session; None if pawn can't answer.
@@ -1307,6 +1349,49 @@ class PawnCommand(Command):
 
     def _push_chat(self, ctx: CommandContext, status: str = "") -> None:
         ctx.ui.update(CHAT_WIDGET, self._chat_data(status))
+
+
+def parse_drop(text: str) -> Optional[tuple[str, Optional[str]]]:
+    """``(body, when)`` for a quick drop ("annota …", "nota: …"), or None.
+
+    ``when`` is set only when the note ends with a time phrase (or starts with
+    a clock / relative time): then it is also a reminder. The body keeps the
+    words as said — the time phrase included — so the note reads naturally.
+    """
+    m = _DROP_RE.match(text or "")
+    if m is None:
+        return None
+    body = m.group("text")
+    if m.group("loose") and _DROP_LOOSE_SKIP_RE.match(body):
+        return None
+    return body, split_when(body)[1]
+
+
+_CLOCK_OR_RELATIVE_RE = re.compile(r"\b(?:alle|all['’]|tra|fra|in|at|later|pi[uù]\s+tardi)\b", re.IGNORECASE)
+
+
+def split_when(body: str) -> tuple[str, Optional[str]]:
+    """``(body, when)``: a time phrase that ends the note ("… domani"), or one that
+    starts it with a clock or relative time ("alle 9 …", "tra due ore …").
+
+    A bare day at the start ("domani piove") or a time mid-sentence ("la
+    riunione di domani è spostata") is part of the note, not a reminder.
+    """
+    stripped = (body or "").strip()
+    end = _WHEN_END_RE.search(stripped)
+    if end and end.start() > 0:
+        return body, end.group("when").strip()
+    start = _WHEN_START_RE.match(stripped)
+    if start and _CLOCK_OR_RELATIVE_RE.search(start.group("when")) and stripped[start.end():].strip(" ,.;:"):
+        return body, start.group("when").strip()
+    return body, None
+
+
+def readback(text: str) -> str:
+    """The note as pawn says it back: no ``!task`` marker or end punctuation, ≤ 12 words."""
+    words = re.sub(r"^\s*!task\b", "", text or "", flags=re.IGNORECASE).split()
+    out = " ".join(words[:_READBACK_WORDS]).rstrip(" .!?,;:")
+    return out + "…" if len(words) > _READBACK_WORDS else out
 
 
 def parse_remind(text: str) -> Optional[tuple[str, Optional[str]]]:

@@ -285,6 +285,35 @@ def _add_log_file() -> None:
     console.print(f"[dim]log {path}  (turns: pawn-assistant turns)[/dim]")
 
 
+@app.command("replay")
+def replay_cmd(
+    wav: Path = typer.Argument(..., exists=True, help="A capture, e.g. debug-audio/…_utt.wav or …_park.wav"),
+    wake: Optional[Path] = typer.Option(None, "--wake", exists=True, help="The matching …_wake_*.wav (learns your voice level)"),
+    floor: bool = typer.Option(False, "--floor", help="A conversation held the floor (long pauses allowed)"),
+    followup: bool = typer.Option(False, "--followup", help="A follow-up listen (no wake word)"),
+    listen_s: float = typer.Option(8.0, "--listen-s", help="Follow-up window, seconds"),
+    pad_s: float = typer.Option(3.0, "--pad-s", help="Room tone appended (captures lose their tail)"),
+    config: Optional[Path] = typer.Option(None, "--config", "-c", help="YAML config (VAD settings)"),
+) -> None:
+    """Run a recorded utterance through the endpointing: where the mic closes, and why."""
+    from pawn_assistant.config import load_settings
+    from pawn_assistant.pipeline.replay import pad_with_room, read_wav, replay
+
+    settings = load_settings(config)
+    audio = pad_with_room(read_wav(wav), pad_s) if pad_s > 0 else read_wav(wav)
+    ends = replay(
+        audio,
+        wake_audio=read_wav(wake) if wake else None,
+        floor=floor,
+        followup=followup,
+        listen_ms=listen_s * 1000.0,
+        settings=settings,
+    )
+    console.print(f"[dim]{wav.name}: {audio.size / settings.sample_rate:.1f}s (incl. {pad_s:.1f}s pad)[/dim]")
+    for end in ends:
+        print(end)
+
+
 @app.command("turns")
 def turns_cmd(
     last: int = typer.Option(20, "-n", "--last", help="How many records"),

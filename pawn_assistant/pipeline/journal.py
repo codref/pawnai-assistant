@@ -73,6 +73,8 @@ class TurnJournal:
                     "language": ev.get("language"),
                     "before": self._safe_state(),
                 }
+                if ev.get("end"):
+                    self._turn["listen"] = ev["end"]  # why the mic closed (silence / cap / window)
                 return
             if name == "intent":
                 turn = self._open()
@@ -231,6 +233,13 @@ def format_record(rec: dict[str, Any], *, full: bool = False) -> str:
     elif before:
         state = f"  state {before}"
     lines.append(f"         {timing}{state}")
+    listen = rec.get("listen")
+    if listen:
+        lines.append(
+            f"         mic:   closed on {listen.get('end')} after {listen.get('listen_ms', 0) / 1000:.1f}s"
+            f" (voice {listen.get('voice_ms')} ms, loud {listen.get('loud_ms')} ms,"
+            f" blips {listen.get('blips')}, vad gain {listen.get('gain_db', 0):+.1f} dB)"
+        )
     for fault in rec.get("faults") or ():
         lines.append(f"         FAULT: {fault}")
     if rec.get("end"):

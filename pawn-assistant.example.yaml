@@ -50,8 +50,16 @@ wake:
   auto_update: false
 
 vad:
-  # Silero speech probability threshold.
+  # Silero speech probability needed to *start* an utterance.
   threshold: 0.45
+  # Once you are talking, a frame still counts as speech down to this score
+  # (hysteresis): soft syllables are not a pause.
+  neg_threshold: 0.25
+  # Feed the VAD your voice at a normal level: quiet mics (laptop, far from
+  # the Jabra) score low and turns were cut or never ended. Learned from the
+  # wake word and your speech; capped gain, never attenuates.
+  normalize: true
+  normalize_max_gain_db: 24
   # Peak dBFS to *start* an utterance if Silero is shy. Not used to prolong
   # LISTEN (room noise would never end the turn). Raise toward -25 on hot mics.
   energy_speech_db: -28.0
@@ -68,7 +76,9 @@ vad:
   speech_wait_ms: 8000
   # Consecutive speech before latching start (filters wake-word echo).
   speech_start_ms: 240
-  # Minimum confirmed speech before silence can end the turn.
+  # Less voice (and less loud audio) than this before a pause is a blip — a
+  # cough, a click: the mic keeps listening. A real turn always ends on the
+  # pause; nothing waits for the length cap.
   min_speech_ms: 400
   # After beep, ignore energy fallback this long (ms).
   post_wake_arm_ms: 400
@@ -117,7 +127,11 @@ asr:
   # Biases decoding toward your commands; empty = off.
   initial_prompt: >-
     Comandi vocali: che ore sono, che giorno è oggi, imposta un timer
-    di cinque minuti, quanto manca al timer, annulla il timer.
+    di cinque minuti, quanto manca al timer, annulla il timer,
+    annota, segnati, ricordami di, promemoria.
+  # Peak-normalise each utterance before ASR (quiet mics); same gain cap as
+  # vad.normalize_max_gain_db.
+  normalize: true
   # faster-whisper's own speech filter: trims non-speech around the command.
   vad_filter: true
   # whisper = decode after you stop | zipformer = sherpa-onnx streaming
