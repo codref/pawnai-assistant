@@ -408,8 +408,10 @@ recorder:
       # agent runs once). per_chunk: one job per uploaded chunk (live
       # transcript in the vault); stop sends one finalize message.
       mode: end_of_session
-      threshold: 0.2              # speaker-change sensitivity (lower = more segments)
-      cross_file_threshold: 0.2   # speaker matching across chunks
+      threshold: 0.7              # how sure a voice must be to get a name (0-1);
+                                  # lower puts names on strangers (server floor: 0.6)
+      cross_file_threshold: 0.55  # how alike two voices in different chunks must be
+                                  # to count as one person (server floor: 0.45)
       device: cpu                 # cpu | cuda | mps (on the worker)
       # backend: whisper          # nemo (worker default) | whisper
       # language: it              # Whisper only; empty = auto-detect
