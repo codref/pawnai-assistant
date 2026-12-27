@@ -143,6 +143,7 @@ class RecorderHost:
         session = build_session(cfg)
         session.bind_audio_thread()
         session.request_quit = None
+        session.close_drain_s = 3.0  # the outbox resumes after a reload or restart
         # Config editing goes through PAWN's settings UI, not the loopback /config routes.
         service = RecorderService(
             session, cfg.get_log_path(cfg.get_output_dir()), capture=capture_config(cfg)
@@ -190,7 +191,7 @@ class RecorderHost:
         ambient = getattr(session, "ambient", None) if session is not None else None
         if ambient is not None:
             try:
-                ambient.stop()
+                ambient.shutdown()
             except Exception:
                 logger.exception("ambient stop failed")
         if session is not None:

@@ -168,14 +168,23 @@ class AttachmentTracker:
             self.shots.append(shot)
         return shot
 
-    def take_delta(self) -> Tuple[List[dict], List[dict]]:
-        """Return and mark unpublished notes and screenshots."""
+    def take_delta(self, with_files: bool = False) -> Tuple[List[dict], List[dict]]:
+        """Return and mark unpublished notes and screenshots.
+
+        *with_files* adds the local ``_file`` of screenshots that are not on S3
+        yet, for the outbox (which removes it again before sending).
+        """
         with self._lock:
             notes = [n for n in self.notes if n.id not in self._published]
             shots = [s for s in self.shots if s.id not in self._published]
             self._published.update(n.id for n in notes)
             self._published.update(s.id for s in shots)
-        return [n.to_payload() for n in notes], [s.to_payload() for s in shots]
+        rows = [s.to_payload() for s in shots]
+        if with_files:
+            for row, shot in zip(rows, shots):
+                if not shot.s3_uri and shot.local_path:
+                    row["_file"] = shot.local_path
+        return [n.to_payload() for n in notes], rows
 
     def full_set(self) -> Tuple[List[dict], List[dict]]:
         """Return every note and screenshot and mark them published."""
@@ -233,131 +242,54 @@ def build_transcribe_diarize_payload(
     return payload
 
 
-class ChunkPipeline:
-    """Uploads become one shared ``transcribe-diarize`` publish path.
+def diarize_mode_of(job_config: Optional[dict]) -> str:
+    td = (job_config or {}).get("transcribe_diarize") or {}
+    return td.get("mode", DIARIZE_END_OF_SESSION)
 
-    ``per_chunk`` publishes immediately (with ``chain_agent: false``) and
-    attaches notes and screenshots taken since the previous publish.
-    :meth:`finish_transcription` then re-publishes the last chunk URI once
-    with ``chain_agent: {command: session_completed}`` so coworker item
-    extraction runs only when the take stops.
 
-    ``end_of_session`` accumulates object URIs and publishes once from
-    :meth:`finish_transcription`, with the full attachment set and
-    ``session_completed`` chaining. ``analyze`` and ``sync-siyuan`` never
-    carry annotation fields.
+def chunk_payload(
+    session: str, uri: str, job_config: Optional[dict],
+    notes: Sequence[dict] = (), shots: Sequence[dict] = (),
+) -> Dict[str, Any]:
+    """``per_chunk``: one message per uploaded chunk, with the notes and
+    screenshots taken since the previous one. It never chains item extraction."""
+    return build_transcribe_diarize_payload(
+        session=session, audio_paths=[uri],
+        transcribe_config=(job_config or {}).get("transcribe_diarize"),
+        annotations=notes, screenshots=shots, chain_agent=CHAIN_AGENT_OFF,
+    )
+
+
+def closing_payloads(
+    session: str, uris: Sequence[str], job_config: Optional[dict],
+    chunk_notes: Sequence[dict] = (), chunk_shots: Sequence[dict] = (),
+    notes: Sequence[dict] = (), shots: Sequence[dict] = (),
+) -> List[Dict[str, Any]]:
+    """The messages that end a take, in order. Empty when no audio was uploaded.
+
+    ``per_chunk`` sends the last chunk again (a no-op for the transcript) so
+    ``session_completed`` runs exactly once per take. ``end_of_session`` sends
+    every chunk with all notes. ``analyze`` and ``sync-siyuan`` follow when
+    configured and never carry notes.
     """
-
-    def __init__(
-        self,
-        producer: Any,
-        bucket: str,
-        queue_job_config: Optional[dict],
-        session_value,
-        attachments: AttachmentTracker,
-    ) -> None:
-        self._producer = producer
-        self._bucket = bucket
-        self._queue_job_config = queue_job_config or {}
-        self._session_value = session_value
-        self._attachments = attachments
-        self._lock = threading.Lock()
-        self._uris: List[str] = []
-        self._audio_finished = False
-
-    @property
-    def mode(self) -> str:
-        td = self._queue_job_config.get("transcribe_diarize") or {}
-        return td.get("mode", DIARIZE_END_OF_SESSION)
-
-    def on_uploaded(self, object_key: str) -> str:
-        """Record an uploaded object key.
-
-        Returns:
-            ``diarize_published`` when a per-chunk message was submitted,
-            otherwise ``accumulated``.
-        """
-        uri = f"s3://{self._bucket}/{object_key}" if self._bucket else object_key
-        if self._producer is None:
-            with self._lock:
-                self._uris.append(uri)
-            return "accumulated"
-
-        if self.mode == DIARIZE_PER_CHUNK:
-            notes, shots = self._attachments.take_delta()
-            self._publish_diarize(
-                [uri], notes, shots, chain_agent=CHAIN_AGENT_OFF,
-            )
-            with self._lock:
-                self._uris.append(uri)
-            return "diarize_published"
-
-        with self._lock:
-            self._uris.append(uri)
-        return "accumulated"
-
-    def finish_transcription(self) -> None:
-        """Publish the finalize diarize message once (items analysis chains here)."""
-        with self._lock:
-            if self._audio_finished:
-                return
-            self._audio_finished = True
-            uris = list(self._uris)
-        if not uris or self._producer is None:
-            return
-
-        if self.mode == DIARIZE_END_OF_SESSION:
-            notes, shots = self._attachments.full_set()
-            self._publish_diarize(
-                uris, notes, shots, chain_agent=CHAIN_AGENT_SESSION_COMPLETED,
-            )
-            return
-
-        # per_chunk: intermediate uploads already ran with chain_agent false.
-        # Re-publish the last URI so diarize can append (no-op if already
-        # processed) and chain session_completed exactly once for this take.
-        notes, shots = self._attachments.take_delta()
-        self._publish_diarize(
-            [uris[-1]],
-            notes,
-            shots,
-            chain_agent=CHAIN_AGENT_SESSION_COMPLETED,
-        )
-
-    def publish_session_close(self) -> None:
-        """Publish ``analyze`` and ``sync-siyuan`` when those blocks are configured."""
-        if self._producer is None:
-            return
-        session = self._session_value()
-        analyze = self._queue_job_config.get("analyze")
-        if analyze is not None:
-            self._producer.publish({
-                "command": "analyze",
-                "session": session,
-                "mode": analyze.get("mode", "summary"),
-                "model": analyze.get("model", "gpt-4o"),
-            })
-        if self._queue_job_config.get("sync_siyuan") is not None:
-            self._producer.publish({
-                "command": "sync-siyuan",
-                "session": session,
-            })
-
-    def _publish_diarize(
-        self,
-        uris: Sequence[str],
-        notes: Sequence[dict],
-        shots: Sequence[dict],
-        *,
-        chain_agent: ChainAgent,
-    ) -> None:
-        td = self._queue_job_config.get("transcribe_diarize") or {}
-        payload = build_transcribe_diarize_payload(
-            session=self._session_value(),
-            audio_paths=uris,
-            transcribe_config=td,
-            annotations=notes,
-            screenshots=shots,
-            chain_agent=chain_agent,
-        )
-        self._producer.publish(payload)
+    if not uris:
+        return []
+    cfg = job_config or {}
+    per_chunk = diarize_mode_of(cfg) == DIARIZE_PER_CHUNK
+    out = [build_transcribe_diarize_payload(
+        session=session,
+        audio_paths=[uris[-1]] if per_chunk else list(uris),
+        transcribe_config=cfg.get("transcribe_diarize"),
+        annotations=list(notes) if per_chunk else [*chunk_notes, *notes],
+        screenshots=list(shots) if per_chunk else [*chunk_shots, *shots],
+        chain_agent=CHAIN_AGENT_SESSION_COMPLETED,
+    )]
+    analyze = cfg.get("analyze")
+    if analyze is not None:
+        out.append({
+            "command": "analyze", "session": session,
+            "mode": analyze.get("mode", "summary"), "model": analyze.get("model", "gpt-4o"),
+        })
+    if cfg.get("sync_siyuan") is not None:
+        out.append({"command": "sync-siyuan", "session": session})
+    return out

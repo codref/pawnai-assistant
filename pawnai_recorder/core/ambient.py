@@ -49,6 +49,7 @@ from typing import Any, Callable, Deque, Dict, List, Optional
 import numpy as np
 from loguru import logger
 
+from .capture import STALL_S, read_exact
 from .jobs import CHAIN_AGENT_SESSION_COMPLETED, build_transcribe_diarize_payload
 from .processing import WAVE_BINS_PER_SEC, LevelTrace
 
@@ -67,6 +68,9 @@ UNDECIDED = "undecided"  # checker failed / unavailable: kept, promotable by han
 DISCARDED = "discarded"
 PUBLISHED = "published"
 FAILED = "failed"  # upload / publish failed: kept, promotable again
+
+# Seconds between upload attempts of a kept conversation.
+RETRY_S = (15.0, 60.0, 300.0, 900.0)
 
 KEEP_STATES = (REJECTED, UNDECIDED, DISCARDED, FAILED)
 
@@ -374,6 +378,8 @@ class AmbientMonitor:
         self._meter_buf: List[np.ndarray] = []
         self._meter_n = 0
         self._last_purge = 0.0
+        self._sending: Dict[str, threading.Event] = {}  # candidate id -> "try again now"
+        self._shutdown = threading.Event()  # the process or the recorder is going away
         self._load()
 
     # ------------------------------------------------------------------ lifecycle
@@ -403,6 +409,24 @@ class AmbientMonitor:
         with self._lock:
             self._handle(self.seg.close("disabled"))
         self._notify()
+
+    def shutdown(self) -> None:
+        """:meth:`stop`, and stop retrying uploads. What is not sent stays
+        ``promoted`` on disk; :meth:`resume_pending` sends it at the next start."""
+        self.stop()
+        self._shutdown.set()
+        with self._lock:
+            for wake in self._sending.values():
+                wake.set()
+
+    def resume_pending(self) -> None:
+        """Send the kept conversations an earlier run could not deliver."""
+        with self._lock:
+            waiting = [c for c in self.candidates.values() if c.closed and c.chunks and (
+                c.state == PROMOTED or (c.state == FAILED and c.label))]
+        for cand in waiting:
+            logger.info(f"ambient: resuming upload of {cand.label or cand.id}")
+            self._finalize_async(cand)
 
     # ------------------------------------------------------------------ public state
 
@@ -589,7 +613,7 @@ class AmbientMonitor:
         logger.info(f"ambient: listening on {self.source}")
         try:
             while not self._stop.is_set():
-                data = stdout.read(nbytes)
+                data = self._read_frame(nbytes)
                 if not data or len(data) < nbytes:
                     if self._stop.is_set():
                         return False
@@ -605,6 +629,15 @@ class AmbientMonitor:
             if self._proc is not None and self._proc.poll() is None:
                 self._proc.terminate()
             self._proc = None
+
+    def _read_frame(self, nbytes: int) -> bytes:
+        proc = self._proc
+        assert proc is not None and proc.stdout is not None
+        try:
+            proc.stdout.fileno()
+        except OSError:  # not a real pipe
+            return proc.stdout.read(nbytes)
+        return read_exact(proc, nbytes, STALL_S)
 
     def process_frame(self, frame: np.ndarray, vad: Optional[VadFn] = None) -> None:
         """One 40 ms int16 frame at :attr:`rate` (public for tests)."""
@@ -794,10 +827,37 @@ class AmbientMonitor:
     # ------------------------------------------------------------------ upload + publish
 
     def _finalize_async(self, cand: Candidate) -> None:
-        threading.Thread(target=self.finalize, args=(cand,), name="pawn-ambient-publish", daemon=True).start()
+        with self._lock:
+            wake = self._sending.get(cand.id)
+            if wake is not None:
+                wake.set()  # already on it: try again now
+                return
+            self._sending[cand.id] = threading.Event()
+        threading.Thread(target=self._send, args=(cand,), name="pawn-ambient-publish", daemon=True).start()
 
-    def finalize(self, cand: Candidate) -> None:
-        """Upload a closed, promoted candidate and publish its diarize job."""
+    def _send(self, cand: Candidate) -> None:
+        """:meth:`finalize` until it works, the candidate is dropped, or we shut down."""
+        failures = 0
+        try:
+            while not self._shutdown.is_set():
+                wake = self._sending[cand.id]
+                wake.clear()
+                if self.finalize(cand) or not cand.chunks:
+                    return
+                delay = RETRY_S[min(failures, len(RETRY_S) - 1)]
+                failures += 1
+                wake.wait(delay)
+                if self._shutdown.is_set() or cand.state not in (PROMOTED, FAILED) or cand.id not in self.candidates:
+                    return
+        finally:
+            with self._lock:
+                self._sending.pop(cand.id, None)
+
+    def finalize(self, cand: Candidate) -> bool:
+        """Upload a closed, promoted candidate and publish its diarize job.
+
+        True once the queue has the job. The upload uses fixed keys, so running
+        it again after a failure is safe."""
         uploader = getattr(self.session, "_uploader", None)
         producer = getattr(self.session, "queue_producer", None)
         label = cand.label or cand.id
@@ -827,13 +887,17 @@ class AmbientMonitor:
                 self._save(cand)
             self._log_session(cand, keys)
             logger.info(f"ambient: published {label} ({len(keys)} chunks)")
+            self._notify()
+            return True
         except Exception as exc:  # noqa: BLE001
             logger.error(f"ambient: publishing {label} failed: {exc}")
             with self._lock:
-                cand.state = FAILED
-                cand.error = str(exc)
-                self._save(cand)
+                if cand.state != DISCARDED and not self._shutdown.is_set():
+                    cand.state = FAILED
+                    cand.error = str(exc)
+                    self._save(cand)
         self._notify()
+        return False
 
     def _log_session(self, cand: Candidate, keys: List[str]) -> None:
         """Mirror the published session into ``recordings.jsonl`` so it shows in the catalog."""

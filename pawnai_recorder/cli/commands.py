@@ -20,7 +20,7 @@ from rich.markup import escape
 from rich.prompt import IntPrompt
 
 from pawnai_recorder.core.recording import RecordingEngine, first_openable_input
-from pawnai_recorder.core.queue_producer import SessionQueueProducer
+from pawnai_recorder.core.queue_producer import LazyQueueProducer, SessionQueueProducer
 from pawnai_recorder.core.s3_upload import S3Uploader
 from pawnai_recorder.core.config import (
     AppConfig, RATE, RECORDING_CHUNK_SIZE, FILE_EXTENSION, CHUNK_DIR,
@@ -316,19 +316,16 @@ def record(
     # ------------------------------------------------------------------
     # Initialise optional PawnQueue producer (shared by both recording paths)
     # ------------------------------------------------------------------
-    _queue_producer: Optional[SessionQueueProducer] = None
+    _queue_producer: Optional[LazyQueueProducer] = None
     _queue_cfg = app_config.get_queue_config()
     if _queue_cfg and _queue_cfg.get('enabled', True) and _queue_cfg.get('topic'):
         _s3_cfg_for_queue = app_config.get_s3_config()
         if _s3_cfg_for_queue:
-            try:
-                _queue_producer = SessionQueueProducer(
-                    s3_config=_s3_cfg_for_queue,
-                    topic=str(_queue_cfg['topic']),
-                )
-                console.print(f"[dim]🔔 Queue producer ready: topic={_queue_cfg['topic']!r}[/dim]")
-            except Exception as _qe:
-                console.print(f"[warning]PawnQueue init failed: {_qe} — publishing disabled[/warning]")
+            _topic = str(_queue_cfg['topic'])
+            _queue_producer = LazyQueueProducer(
+                lambda: SessionQueueProducer(s3_config=_s3_cfg_for_queue, topic=_topic)
+            )
+            console.print(f"[dim]🔔 Queue: topic={_topic!r}[/dim]")
         else:
             console.print('[dim]PawnQueue: no S3 config — publishing disabled[/dim]')
 

@@ -2,15 +2,15 @@
 
 :class:`RecordingSession` owns start/stop, force-flush, notes, and screenshots.
 Audio comes from either :class:`~pawnai_recorder.core.recording.MicrophoneStream`
-or :class:`SinkCapture` (a PulseAudio monitor read with ``parec``). Both publish
-``transcribe-diarize`` through one :class:`~pawnai_recorder.core.jobs.ChunkPipeline`.
+or :class:`SinkCapture` (a PulseAudio monitor read with ``parec``). Both hand their
+samples to a :class:`~pawnai_recorder.core.writer.TakeWriter`; finished chunks are
+uploaded and queued by the :class:`~pawnai_recorder.core.outbox.Outbox`.
 """
 
 from __future__ import annotations
 
 import datetime
 import queue
-import subprocess
 import threading
 import time
 from datetime import timedelta
@@ -18,13 +18,12 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import numpy as np
-import soundfile as sf
 from loguru import logger
 
+from .capture import PulseSource
 from .config import AppConfig
 from .jobs import (
     AttachmentTracker,
-    ChunkPipeline,
     Note,
     Shot,
     format_session_offset,
@@ -33,9 +32,13 @@ from .jobs import (
     resolve_diarize_mode,
 )
 from .log import RecordingLogger
-from .processing import LevelTrace, peak_bins
+from .outbox import Outbox
+from .processing import LevelTrace, apply_gain, calculate_db_level, peak_bins
 from .recording import MicrophoneStream
 from .s3_upload import S3Uploader
+from .writer import ChunkFile, TakeMeta, TakeWriter, recover_parts, unique_stem
+
+SILENCE_PEAK = 33  # int16 peak (about -60 dBFS): below it nothing is being said
 
 
 def format_stamp(
@@ -72,59 +75,41 @@ def open_uploader(
 
 
 class SinkCapture:
-    """Record a PulseAudio/PipeWire monitor source via ``parec``.
-
-    The read loop runs on a background thread so the CLI window stays responsive.
-    ``chunk_size`` is the number of 1-second reads that form one file, matching
-    the historical ``record --sink`` command.
-    """
+    """Record a PulseAudio/PipeWire monitor source (see :class:`PulseSource`)."""
 
     def __init__(
         self,
         monitor_source: str,
         rate: int,
-        chunk_size: int,
         output_dir: str,
-        file_format: str,
         gain: float,
-        conversation_id: Optional[str],
-        session_label: Optional[str],
         timestamp_format: str,
         datetime_format: str,
-        recording_logger: Optional[RecordingLogger],
-        uploader: Optional[S3Uploader],
-        pipeline: ChunkPipeline,
-        on_chunk: Optional[Callable[[dict], None]],
-        initial_chunk_index: int = 0,
+        make_writer: Callable[..., TakeWriter],
+        on_lost: Optional[Callable[[str], None]] = None,
+        on_restored: Optional[Callable[[float], None]] = None,
+        before_reconnect: Optional[Callable[[], None]] = None,
+        **source_options,
     ) -> None:
         self._monitor = monitor_source
         self._rate = rate
-        self._chunk_size = chunk_size
-        self._output_dir = output_dir if output_dir.endswith("/") else output_dir + "/"
-        self._file_format = file_format
+        self._output_dir = output_dir
         self._gain = gain
-        self._conversation_id = conversation_id
-        self._session_label = session_label
-        self._timestamp_format = timestamp_format
-        self._datetime_format = datetime_format
-        self._recording_logger = recording_logger
-        self._uploader = uploader
-        self._pipeline = pipeline
-        self._on_chunk = on_chunk
-
-        self._session_id = format_stamp(timestamp_format, datetime_format, "default")
-        self._proc: Optional[subprocess.Popen] = None
-        self._thread: Optional[threading.Thread] = None
-        self._stop = threading.Event()
-        self._buf_lock = threading.Lock()
-        self._read_buf: list = []
-        self._read_count = 0
-        self._chunk_count = initial_chunk_index
-        self._total_frames = 0
-        self._chunk_started_at = datetime.datetime.now()
+        self._make_writer = make_writer
+        self._on_restored = on_restored
+        self._session_id = unique_stem(
+            Path(output_dir), format_stamp(timestamp_format, datetime_format, "default")
+        )
+        self._source = PulseSource(
+            monitor_source, rate, self._on_audio,
+            on_lost=on_lost, on_restored=self._restored, before_reconnect=before_reconnect,
+            **source_options,
+        )
+        self._early: list = []  # audio that arrives before the writer exists
+        self._early_lock = threading.Lock()
         self._db = 0.0
         self.level_trace = LevelTrace()
-        self._read_bytes = rate * 2
+        self.writer: Optional[TakeWriter] = None
 
     @property
     def session_id(self) -> str:
@@ -135,41 +120,13 @@ class SinkCapture:
 
     def start_recording(self) -> dict:
         Path(self._output_dir).mkdir(parents=True, exist_ok=True)
-        self._chunk_started_at = datetime.datetime.now()
-        cmd = [
-            "parec",
-            f"--device={self._monitor}",
-            "--format=s16le",
-            f"--rate={self._rate}",
-            "--channels=1",
-            "--latency-msec=50",
-        ]
-        try:
-            self._proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            )
-        except FileNotFoundError as exc:
-            raise FileNotFoundError(
-                "parec not found — install pulseaudio-utils"
-            ) from exc
-
-        if self._recording_logger is not None:
-            self._recording_logger.write_session_start(
-                session_id=self._session_id,
-                conversation_id=self._conversation_id,
-                device_id=None,
-                device_name=self._monitor,
-                sample_rate=self._rate,
-                channels=1,
-                format=self._file_format,
-                started_at=self._chunk_started_at,
-                session_label=self._session_label,
-            )
-
-        self._thread = threading.Thread(
-            target=self._loop, daemon=True, name="parec-capture",
-        )
-        self._thread.start()
+        self._source.start()  # raises when nothing can be recorded from it
+        writer = self._make_writer(self._session_id, self._rate, self._monitor, None)
+        with self._early_lock:
+            for samples in self._early:
+                writer.put(samples)
+            self._early = []
+            self.writer = writer
         return {
             "session_id": self._session_id,
             "device_name": self._monitor,
@@ -179,138 +136,34 @@ class SinkCapture:
         }
 
     def stop_recording(self) -> None:
-        self._stop.set()
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
-        if self._thread is not None:
-            self._thread.join(timeout=30)
-        self.force_flush()
-        if self._recording_logger is not None:
-            self._recording_logger.write_session_end(
-                session_id=self._session_id,
-                total_duration_sec=self._total_frames / self._rate if self._rate else 0.0,
-                chunk_count=self._chunk_count,
-            )
-        self._pipeline.finish_transcription()
+        gap = self._source.gap_s()
+        self._source.stop()
+        if self.writer is None:
+            return
+        self.writer.silence(gap)
+        if not self.writer.close():
+            raise RuntimeError("the last chunk is still being written")
 
     def force_flush(self) -> bool:
-        """Save, upload, and maybe diarize the audio gathered so far."""
-        with self._buf_lock:
-            if not self._read_buf:
-                return False
-            buf = list(self._read_buf)
-            started = self._chunk_started_at
-            self._read_buf = []
-            self._read_count = 0
-            self._chunk_count += 1
-            index = self._chunk_count
-            self._chunk_started_at = datetime.datetime.now()
-        self._save_chunk(buf, index, started)
-        return True
+        """Close the open chunk early. False when it is empty."""
+        return self.writer is not None and self.writer.flush()
 
-    def _loop(self) -> None:
-        assert self._proc is not None and self._proc.stdout is not None
-        while not self._stop.is_set():
-            data = self._proc.stdout.read(self._read_bytes)
-            if not data:
-                break
-            audio = np.frombuffer(data, dtype=np.int16).copy()
-            rms = float(np.sqrt(np.mean(audio.astype(float) ** 2))) if audio.size else 0.0
-            if rms > 0:
-                db = 20 * np.log10(rms / 32768)
-                self._db = max(0.0, min(120.0, db + 120))
-            else:
-                self._db = 0.0
-            self.level_trace.push(peak_bins(audio, self._rate))
-            with self._buf_lock:
-                self._read_buf.append(audio)
-                self._read_count += 1
-                full = self._read_count >= self._chunk_size
-            if full:
-                self.force_flush()
+    def _restored(self, gap: float) -> None:
+        if self.writer is not None:
+            self.writer.silence(gap)
+        if self._on_restored is not None:
+            self._on_restored(gap)
 
-    def _emit(self, info: dict) -> None:
-        if self._on_chunk is None:
-            return
-        try:
-            self._on_chunk(info)
-        except Exception as exc:
-            logger.warning(f"Chunk listener failed: {exc}")
-
-    def _save_chunk(self, buf: list, index: int, started_at: datetime.datetime) -> None:
-        filename = f"{self._output_dir}{self._session_id}_{index:02}.{self._file_format}"
-        self._emit({
-            "index": index,
-            "file_path": filename,
-            "status": "saving",
-            "duration_sec": 0.0,
-            "s3_object_key": None,
-            "error": None,
-        })
-        try:
-            audio_arr = np.concatenate(buf)
-            if self._gain != 1.0:
-                audio_arr = np.clip(
-                    audio_arr.astype(np.float32) * self._gain, -32768, 32767,
-                ).astype(np.int16)
-            audio_float = audio_arr.astype(np.float32) / 32768.0
-            sf.write(filename, audio_float, self._rate, subtype="PCM_16")
-            duration_sec = len(audio_arr) / self._rate
-            self._total_frames += len(audio_arr)
-
-            s3_object_key = None
-            s3_uploaded = False
-            publish_status = "saved"
-            if self._uploader is not None:
-                try:
-                    s3_object_key = self._uploader.upload_file(
-                        local_path=filename,
-                        session_id=self._session_id,
-                        conversation_id=self._conversation_id,
-                    )
-                    s3_uploaded = True
-                    publish_status = self._pipeline.on_uploaded(s3_object_key)
-                    logger.info(f"Uploaded to S3: s3://{self._uploader.bucket}/{s3_object_key}")
-                except Exception as exc:
-                    logger.warning(f"Upload failed for chunk {index}: {exc}")
-                    publish_status = "upload_failed"
-
-            if self._recording_logger is not None:
-                self._recording_logger.write_chunk(
-                    session_id=self._session_id,
-                    chunk_index=index,
-                    file_path=filename,
-                    started_at=started_at,
-                    duration_sec=duration_sec,
-                    s3_object_key=s3_object_key,
-                    s3_uploaded=s3_uploaded,
-                )
-
-            status = "saved"
-            if s3_uploaded:
-                status = (
-                    "diarize_published" if publish_status == "diarize_published" else "uploaded"
-                )
-            elif self._uploader is not None:
-                status = "upload_failed"
-            self._emit({
-                "index": index,
-                "file_path": filename,
-                "status": status,
-                "duration_sec": duration_sec,
-                "s3_object_key": s3_object_key,
-                "error": None if status != "upload_failed" else "upload failed",
-            })
-        except Exception as exc:
-            logger.error(f"Error saving {filename}: {exc}")
-            self._emit({
-                "index": index,
-                "file_path": filename,
-                "status": "upload_failed",
-                "duration_sec": 0.0,
-                "s3_object_key": None,
-                "error": str(exc),
-            })
+    def _on_audio(self, samples: np.ndarray) -> None:
+        if self._gain != 1.0:
+            samples = np.frombuffer(apply_gain(samples.tobytes(), self._gain), dtype=np.int16)
+        self._db = calculate_db_level(samples.tobytes())
+        self.level_trace.push(peak_bins(samples, self._rate))
+        with self._early_lock:
+            if self.writer is None:
+                self._early.append(samples)
+                return
+        self.writer.put(samples)
 
 
 def _iso(moment: Optional[datetime.datetime]) -> Optional[str]:
@@ -318,13 +171,15 @@ def _iso(moment: Optional[datetime.datetime]) -> Optional[str]:
 
 
 class RecordingSession:
-    """One CLI process that can start and stop takes without exiting.
+    """One process that can start and stop takes without exiting.
 
-    Stopping a take flushes the open chunk, runs
-    :meth:`ChunkPipeline.finish_transcription` (finalize diarize with
-    ``session_completed`` chaining), then publishes ``analyze`` and
-    ``sync-siyuan``. The queue client stays open so the next take can reuse it.
+    Stopping a take returns as soon as its last chunk is on disk. Uploads and
+    queue messages belong to the :class:`~pawnai_recorder.core.outbox.Outbox`,
+    which goes on in the background and survives a restart. :attr:`state` is
+    ``starting``, ``recording``, ``stopping``, ``delivering`` or ``idle``.
     """
+
+    close_drain_s = 60.0  # how long close() waits for uploads (a CLI run ends with it)
 
     def __init__(
         self,
@@ -370,7 +225,20 @@ class RecordingSession:
 
         self._uploader = open_uploader(upload_enabled, app_config)
         self._attachments = AttachmentTracker()
-        self._pipeline: Optional[ChunkPipeline] = None
+        self.outbox: Optional[Outbox] = None
+        if self._uploader is not None:
+            self.outbox = Outbox(
+                self.output_dir, self._uploader, lambda: self.queue_producer,
+                recording_logger=recording_logger, on_change=self._notify,
+            )
+        self._state = "idle"
+        self._writer: Optional[TakeWriter] = None
+        self._source_lost_at: Optional[float] = None
+        self._gaps: list = []  # [{"at_sec", "duration_sec"}] of the open session
+        self._last_sound = 0.0
+        self._taps: list = []
+        # Runs before a lost sink is reopened (the service recreates combined_io).
+        self.before_reconnect: Optional[Callable[[], None]] = None
         self._backend = None
         self._info: Optional[dict] = None
         self._session_id = ""
@@ -403,6 +271,43 @@ class RecordingSession:
     @property
     def is_recording(self) -> bool:
         return self._running.is_set()
+
+    @property
+    def state(self) -> str:
+        if self._state != "idle":
+            return self._state
+        if self._running.is_set():
+            return "recording"
+        if self.outbox is not None and self.outbox.pending()["takes"]:
+            return "delivering"
+        return "idle"
+
+    def recover(self) -> None:
+        """Pick up what an earlier run left: open chunks and undelivered takes."""
+        for found in recover_parts(Path(self.output_dir)):
+            meta = found.meta
+            for chunk in found.chunks:
+                self.recording_logger.write_chunk(
+                    session_id=meta.stem, chunk_index=chunk.index, file_path=chunk.path,
+                    started_at=chunk.started_at, duration_sec=chunk.duration_sec,
+                )
+                if self.outbox is not None:
+                    self.outbox.add_chunk(meta, chunk)
+            if self.outbox is not None:
+                known = self.outbox.note_ids(meta.stem)
+                notes = [n for n in self.recording_logger.notes_of(meta.stem) if n["id"] not in known]
+                self.outbox.close_take(meta, notes)
+        if self.outbox is not None:
+            self.outbox.adopt(unfinished=True)
+
+    def add_tap(self, fn: Callable[[np.ndarray, int], None]) -> None:
+        """``fn(int16 samples, rate)`` for the audio of every take, on the writer
+        thread: it must return quickly."""
+        self._taps.append(fn)
+
+    def remove_tap(self, fn: Callable[[np.ndarray, int], None]) -> None:
+        if fn in self._taps:
+            self._taps.remove(fn)
 
     @property
     def screenshots_enabled(self) -> bool:
@@ -473,7 +378,49 @@ class RecordingSession:
             "chunk_elapsed_sec": self._chunk_elapsed() if self.is_recording else 0.0,
             "pending_uploads": sum(1 for c in chunks if c.get("status") == "saving"),
             "ambient": self.ambient.summary() if self.ambient is not None else None,
+            "state": self.state,
+            "source": self._source_state(),
+            "delivery": self.outbox.pending() if self.outbox is not None else None,
         }
+
+    def _source_state(self) -> dict:
+        """Is audio arriving? ``lost_sec`` counts while it is not."""
+        now = time.monotonic()
+        lost = self._source_lost_at if self.is_recording else None
+        return {
+            "ok": lost is None,
+            "lost_sec": round(now - lost, 1) if lost is not None else 0.0,
+            "silent_sec": round(now - self._last_sound, 1) if self.is_recording and lost is None else 0.0,
+            "gaps": list(self._gaps),
+        }
+
+    def _on_write_error(self, reason: str) -> None:
+        self._last_error = f"audio is not being saved: {reason}"
+        self._notify()
+
+    def _on_source_lost(self, reason: str) -> None:
+        self._source_lost_at = time.monotonic()
+        self._last_error = f"no audio from the source: {reason}"
+        self._notify()
+
+    def _on_source_restored(self, gap: float) -> None:
+        self._source_lost_at = None
+        self._last_sound = time.monotonic()
+        self._last_error = None
+        self._gaps.append({"at_sec": round(max(0.0, self.elapsed_sec() - gap), 1), "duration_sec": round(gap, 1)})
+        if self.is_recording and gap >= 1.0:
+            # In the transcript too: a hole there must not read as silence.
+            self.add_note(f"[audio lost for {gap:.0f} s]")
+        self._notify()
+
+    def _on_take_audio(self, samples: np.ndarray, rate: int) -> None:
+        if samples.size and int(np.abs(samples.astype(np.int32)).max()) > SILENCE_PEAK:
+            self._last_sound = time.monotonic()
+        for tap in list(self._taps):
+            try:
+                tap(samples, rate)
+            except Exception as exc:
+                logger.debug(f"audio tap failed: {exc}")
 
     def _chunk_elapsed(self) -> float:
         if self._chunk_wall_start is None:
@@ -491,13 +438,16 @@ class RecordingSession:
             try:
                 fn, box, done = self._audio_ops.get_nowait()
             except queue.Empty:
-                return
+                break
             try:
                 box["result"] = fn()
             except Exception as exc:
                 box["exc"] = exc
             finally:
                 done.set()
+        check = getattr(self._backend, "check", None)
+        if check is not None and self.is_recording:
+            check()  # PortAudio watchdog: may only reopen the device on this thread
 
     def _on_audio_thread(self, fn):
         if threading.current_thread() is self._audio_owner:
@@ -529,35 +479,47 @@ class RecordingSession:
         # Resuming keeps notes and earlier chunks. Android does the same: a new
         # file stem, and the chunk index continues so the name does not collide.
         self._last_error = None
-        bucket = self._uploader.bucket if self._uploader is not None else ""
-        self._pipeline = ChunkPipeline(
-            producer=self.queue_producer,
-            bucket=bucket,
-            queue_job_config=self.queue_job_config,
-            session_value=self.session_value,
-            attachments=self._attachments,
-        )
-        self._backend = self._open_backend()
-        self._session_id = self._backend.session_id
+        self._source_lost_at = None
+        self._writer = None
+        self._state = "starting"
+        self._notify()
         try:
+            self._backend = self._open_backend()
+            self._session_id = self._backend.session_id
             self._info = self._backend.start_recording()
         except Exception as exc:
             self._last_error = str(exc)
             self._backend = None
+            self._writer = None
+            self._state = "idle"
             self._notify()
             raise
+        if self._writer is not None:
+            meta = self._writer.meta
+            self.recording_logger.write_session_start(
+                session_id=meta.stem,
+                conversation_id=meta.conversation_id,
+                device_id=self._info.get("device_id"),
+                device_name=self._info.get("device_name") or "",
+                sample_rate=meta.rate,
+                channels=1,
+                format=meta.file_format,
+                session_label=meta.label,
+            )
         self._chunk_wall_start = datetime.datetime.now().astimezone()
         self._take_started_wall = self._chunk_wall_start
         self._take_first_chunk = self._chunk_count + 1
         self._take_started = time.monotonic()
+        self._last_sound = self._take_started
         self._running.set()
+        self._state = "idle"  # is_recording says the rest
         self._start_shot_timer()
         self._notify()
         return dict(self._info)
 
     def _reset_for_new_session(self) -> None:
-        # A fresh tracker, not a cleared one: the previous pipeline still holds
-        # the old tracker for its end-of-session publish.
+        # A fresh tracker, not a cleared one: a chunk of the previous take may
+        # still be closing with the old one.
         self._attachments = AttachmentTracker()
         with self._state_lock:
             self._generation += 1
@@ -566,27 +528,45 @@ class RecordingSession:
         self._recorded_sec = 0.0
         self._shot_index = 0
         self._take_first_chunk = 1
+        self._gaps = []
 
     def stop(self) -> None:
-        """Flush, publish the closing jobs, and return to idle."""
+        """Finish the last chunk and hand the take to the outbox."""
         self._on_audio_thread(self._stop_impl)
 
     def _stop_impl(self) -> None:
         if not self._running.is_set():
             return
-        # Finish an in-flight periodic capture before the final chunk publish
-        # so that screenshot is included in the closing payload.
-        self._stop_shot_timer()
-        if self._take_started is not None:
-            self._recorded_sec += time.monotonic() - self._take_started
-            self._take_started = None
-        self._running.clear()
-        backend = self._backend
-        if backend is not None:
-            backend.stop_recording()
-        if self._pipeline is not None:
-            self._pipeline.publish_session_close()
+        self._state = "stopping"
         self._notify()
+        try:
+            # Finish an in-flight periodic capture before the take is closed
+            # so that screenshot is included in the closing payload.
+            self._stop_shot_timer()
+            if self._take_started is not None:
+                self._recorded_sec += time.monotonic() - self._take_started
+                self._take_started = None
+            if self._backend is not None:
+                self._backend.stop_recording()
+        finally:
+            self._running.clear()
+            self._source_lost_at = None
+            self._close_take()
+            self._state = "idle"
+            self._notify()
+
+    def _close_take(self) -> None:
+        writer, self._writer = self._writer, None
+        if writer is None:
+            return
+        self.recording_logger.write_session_end(
+            session_id=writer.meta.stem,
+            total_duration_sec=writer.total_sec,
+            chunk_count=writer.chunk_count,
+        )
+        if self.outbox is not None:
+            notes, shots = self._attachments.take_delta(with_files=True)
+            self.outbox.close_take(writer.meta, notes, shots)
 
     def toggle(self) -> None:
         self._on_audio_thread(self._toggle_impl)
@@ -632,8 +612,12 @@ class RecordingSession:
         self._notify()
         return note
 
-    def take_screenshot(self) -> Shot:
-        """Capture ``screenshot_output`` now, upload it, and remember it for the payload."""
+    def take_screenshot(self, *, upload_now: bool = True) -> Shot:
+        """Capture ``screenshot_output`` now and remember it for the payload.
+
+        A shot that is not uploaded here (*upload_now* off, or the upload failed)
+        is uploaded by the outbox before the message that carries it.
+        """
         if not self.screenshots_enabled:
             raise RuntimeError("screen capture is not enabled")
         if not self.is_recording:
@@ -653,7 +637,7 @@ class RecordingSession:
 
         s3_key = None
         s3_uri = None
-        if self._uploader is not None:
+        if self._uploader is not None and (upload_now or self.outbox is None):
             try:
                 s3_key = self._uploader.upload_file(
                     local_path=str(dest),
@@ -663,7 +647,8 @@ class RecordingSession:
                 s3_uri = f"s3://{self._uploader.bucket}/{s3_key}"
             except Exception as exc:
                 logger.warning(f"Screenshot upload failed: {exc}")
-                self._last_error = f"screenshot upload failed: {exc}"
+                if self.outbox is None:
+                    self._last_error = f"screenshot upload failed: {exc}"
 
         shot = Shot(
             id=new_attachment_id(),
@@ -698,57 +683,95 @@ class RecordingSession:
         self.close()
 
     def close(self) -> None:
-        """Stop an open take and tear down the queue producer."""
+        """Stop an open take, give uploads a moment, and close the queue.
+
+        What is not delivered by then stays in the outbox for the next start.
+        """
         if self.is_recording:
             self.stop()
+        if self.outbox is not None:
+            self.outbox.close(drain_s=self.close_drain_s)
         producer = self.queue_producer
         self.queue_producer = None
         if producer is not None:
             producer.close()
 
     def _open_backend(self):
-        assert self._pipeline is not None
         if self.sink:
             monitor = self.sink if self.sink.endswith(".monitor") else f"{self.sink}.monitor"
             return SinkCapture(
                 monitor_source=monitor,
                 rate=self.rate,
-                chunk_size=self.chunk_size,
                 output_dir=self.output_dir,
-                file_format=self.file_format,
                 gain=self.gain,
-                conversation_id=self.conversation_id,
-                session_label=self.session_label,
                 timestamp_format=self.timestamp_format,
                 datetime_format=self.datetime_format,
-                recording_logger=self.recording_logger,
-                uploader=self._uploader,
-                pipeline=self._pipeline,
-                on_chunk=self._chunk_callback(),
-                initial_chunk_index=self._chunk_count,
+                make_writer=self._make_writer,
+                on_lost=self._on_source_lost,
+                on_restored=self._on_source_restored,
+                before_reconnect=self.before_reconnect,
             )
         return MicrophoneStream(
             rate=self.rate,
             output_dir=self.output_dir,
             chunk_size=self.chunk_size,
             device_id=self.device_id,
-            show_level_meter=True,
             gain_factor=self.gain,
             file_format=self.file_format,
-            conversation_id=self.conversation_id,
-            upload_enabled=self._uploader is not None,
             verbose=self.verbose,
             timestamp_format=self.timestamp_format,
             datetime_format=self.datetime_format,
-            recording_logger=self.recording_logger,
-            queue_producer=self.queue_producer,
-            session_label=self.session_label,
-            queue_job_config=self.queue_job_config,
-            uploader=self._uploader,
-            pipeline=self._pipeline,
-            on_chunk=self._chunk_callback(),
-            initial_chunk_index=self._chunk_count,
+            make_writer=self._make_writer,
+            on_lost=self._on_source_lost,
+            on_restored=self._on_source_restored,
         )
+
+    def _make_writer(self, stem: str, rate: int, device_name: str, device_id: Optional[int]) -> TakeWriter:
+        """Files, log and delivery for one take. The session name is fixed here:
+        a late upload must not follow a label chosen for the next take."""
+        meta = TakeMeta(
+            stem=stem,
+            session=self.session_label if self.session_label is not None else stem,
+            rate=rate,
+            file_format=self.file_format,
+            conversation_id=self.conversation_id,
+            label=self.session_label,
+            job_config=dict(self.queue_job_config or {}),
+        )
+        update = self._chunk_callback()
+        attachments = self._attachments
+
+        def info(chunk: ChunkFile, status: str, error: Optional[str] = None) -> dict:
+            return {
+                "index": chunk.index, "file_path": chunk.path, "status": status,
+                "duration_sec": chunk.duration_sec, "s3_object_key": None, "error": error,
+            }
+
+        def closed(chunk: ChunkFile) -> None:
+            if chunk.error:
+                update(info(chunk, "upload_failed", chunk.error))
+                return
+            self.recording_logger.write_chunk(
+                session_id=stem, chunk_index=chunk.index, file_path=chunk.path,
+                started_at=chunk.started_at, duration_sec=chunk.duration_sec,
+            )
+            if self.outbox is None:
+                update(info(chunk, "saved"))
+                return
+            notes, shots = attachments.take_delta(with_files=True)
+            self.outbox.add_chunk(meta, chunk, notes, shots)
+
+        if self.outbox is not None:
+            self.outbox.listen(stem, update)
+        self._writer = TakeWriter(
+            meta, self.output_dir, self.chunk_size,
+            first_index=self._chunk_count + 1,
+            on_closing=lambda chunk: update(info(chunk, "saving")),
+            on_closed=closed,
+            on_audio=self._on_take_audio,
+            on_error=self._on_write_error,
+        )
+        return self._writer
 
     def _chunk_callback(self) -> Callable[[dict], None]:
         generation = self._generation
@@ -788,7 +811,7 @@ class RecordingSession:
                 if not self.is_recording:
                     continue
                 try:
-                    self.take_screenshot()
+                    self.take_screenshot(upload_now=False)  # Stop waits for this thread
                 except Exception as exc:
                     logger.warning(f"Periodic screenshot failed: {exc}")
 

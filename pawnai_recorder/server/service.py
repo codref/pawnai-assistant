@@ -47,6 +47,9 @@ class RecorderService:
         self.list_devices = list_devices or _default_devices
         self.list_sinks = list_sinks or _default_sinks
         self._lock = threading.Lock()
+        # combined_io disappears when PulseAudio restarts: put it back before a
+        # running take reconnects to it.
+        session.before_reconnect = self._ensure_combined
 
     def handle(self, method: str, path: str, body: Optional[dict]) -> tuple:
         """Dispatch one request. Returns ``(status, payload)``."""

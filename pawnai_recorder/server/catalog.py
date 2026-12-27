@@ -209,7 +209,13 @@ def _apply_record(session: dict, record: dict) -> None:
         session["total_duration_sec"] = float(record.get("total_duration_sec") or 0)
         return
     if kind == "chunk":
-        session["chunks"].append(_chunk_from_log(record))
+        chunk = _chunk_from_log(record)
+        for i, known in enumerate(session["chunks"]):
+            if chunk["filename"] and known["filename"] == chunk["filename"]:
+                if chunk["s3_uploaded"] or not known["s3_uploaded"]:
+                    session["chunks"][i] = chunk  # logged at save, then after the upload
+                return
+        session["chunks"].append(chunk)
         return
     if kind == "note":
         session["notes"].append({

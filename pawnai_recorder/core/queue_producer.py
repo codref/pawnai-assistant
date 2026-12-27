@@ -69,8 +69,9 @@ Finally a ``sync-siyuan`` command closes the pipeline::
 """
 
 import asyncio
+import concurrent.futures
 import threading
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from loguru import logger
 
@@ -108,9 +109,9 @@ def _map_s3_config(s3_cfg: Dict[str, Any]) -> Dict[str, Any]:
         if key in s3_cfg and key not in result:
             result[key] = s3_cfg[key]
 
-    # Map verify_ssl → use_ssl
-    if "verify_ssl" in s3_cfg and "use_ssl" not in result:
-        result["use_ssl"] = bool(s3_cfg["verify_ssl"])
+    # ``use_ssl`` is http vs https. It is not certificate checking: mapping
+    # ``verify_ssl: false`` onto it would send the queue traffic in clear text.
+    result["use_ssl"] = not str(result.get("endpoint_url") or "").startswith("http://")
 
     return result
 
@@ -201,42 +202,31 @@ class SessionQueueProducer:
     # Public API
     # ------------------------------------------------------------------
 
-    def publish(self, payload: Dict[str, Any]) -> None:
-        """Fire-and-forget publish of an arbitrary payload dict.
+    def publish(self, payload: Dict[str, Any], timeout: float = 30.0) -> None:
+        """Publish one message and wait until the queue has it.
 
-        Submits the coroutine to the background event loop and returns
-        immediately.  Publish errors are logged as warnings but never raised,
-        so a queue failure never interrupts the audio recording.
+        Raises when it could not be stored, so the caller (the outbox worker,
+        never an audio thread) keeps the message and tries again.
 
         Args:
-            payload: Arbitrary JSON-serialisable dict to send as the message
-                payload.  Must include a ``"command"`` key so the consumer
-                knows how to route it (e.g. ``"transcribe-diarize"``,
-                ``"analyze"``, ``"sync-siyuan"``).
+            payload: JSON-serialisable dict with a ``"command"`` key
+                (``"transcribe-diarize"``, ``"analyze"``, ``"sync-siyuan"``).
+            timeout: Seconds to wait for the queue.
         """
+        command = payload.get("command")
         if self._producer is None:
-            logger.warning(
-                "PawnQueue producer not initialised; dropping message (command=%s)",
-                payload.get("command"),
-            )
-            return
-
-        producer = self._producer  # capture for closure — avoids Optional-None issue
-
-        async def _do_publish() -> None:
-            try:
-                await producer.publish(self._topic, payload)
-                logger.debug(
-                    "PawnQueue message published: topic=%r command=%s",
-                    self._topic, payload.get("command"),
-                )
-            except Exception as exc:
-                logger.warning(
-                    "PawnQueue publish failed (command=%s): %s",
-                    payload.get("command"), exc,
-                )
-
-        asyncio.run_coroutine_threadsafe(_do_publish(), self._loop)
+            raise RuntimeError("queue producer is closed")
+        future = asyncio.run_coroutine_threadsafe(
+            self._producer.publish(self._topic, payload), self._loop
+        )
+        try:
+            future.result(timeout=timeout)
+        except concurrent.futures.TimeoutError as exc:
+            future.cancel()
+            raise RuntimeError(f"queue publish timed out ({command})") from exc
+        except Exception as exc:
+            raise RuntimeError(f"queue publish failed ({command}): {exc}") from exc
+        logger.debug(f"queue: published {command} on {self._topic}")
 
     def close(self) -> None:
         """Gracefully tear down the PawnQueue client and stop the event loop.
@@ -253,9 +243,7 @@ class SessionQueueProducer:
             current = asyncio.current_task()
             pending = [t for t in asyncio.all_tasks() if t is not current]
             if pending:
-                logger.debug(
-                    "PawnQueue close: waiting for %d pending task(s)", len(pending)
-                )
+                logger.debug(f"PawnQueue close: waiting for {len(pending)} pending task(s)")
                 await asyncio.gather(*pending, return_exceptions=True)
 
             if self._pq is not None:
@@ -273,3 +261,39 @@ class SessionQueueProducer:
                 logger.warning(f"PawnQueue teardown timed out: {exc}")
 
         self._stop_loop()
+
+
+class LazyQueueProducer:
+    """Connects on the first publish, and again after a failed attempt.
+
+    A queue that is down when the recorder starts no longer disables publishing
+    until the next restart.
+    """
+
+    def __init__(self, factory: Callable[[], SessionQueueProducer]) -> None:
+        self._factory = factory
+        self._inner: Optional[SessionQueueProducer] = None
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def publish(self, payload: Dict[str, Any]) -> None:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("queue producer is closed")
+            if self._inner is None:
+                self._inner = self._factory()
+            inner = self._inner
+        inner.publish(payload)
+
+    def close(self) -> None:
+        self._closed = True
+        # A connection attempt may hold the lock for its whole timeout: leave it to
+        # its daemon thread instead of blocking a reload or the shutdown.
+        if not self._lock.acquire(timeout=1.0):
+            return
+        try:
+            inner, self._inner = self._inner, None
+        finally:
+            self._lock.release()
+        if inner is not None:
+            inner.close()

@@ -8,9 +8,8 @@ from pawnai_recorder.core.jobs import (
     CHAIN_AGENT_OFF,
     CHAIN_AGENT_SESSION_COMPLETED,
     AttachmentTracker,
-    ChunkPipeline,
-    Shot,
-    new_attachment_id,
+    chunk_payload,
+    closing_payloads,
     resolve_diarize_mode,
     with_diarize_mode,
 )
@@ -18,26 +17,12 @@ from pawnai_recorder.desktop.capture import _resolve_grim_output, select_backend
 from pawnai_recorder.desktop.tray import build_menu_actions, dispatch_menu
 
 
-class _Producer:
-    def __init__(self):
-        self.messages = []
-
-    def publish(self, payload):
-        self.messages.append(payload)
-
-
-def _pipeline(mode, producer, tracker):
-    return ChunkPipeline(
-        producer=producer,
-        bucket="bucket",
-        queue_job_config={
-            "transcribe_diarize": {"mode": mode, "threshold": 0.2, "device": "cpu"},
-            "analyze": {"mode": "summary", "model": "gpt-4o"},
-            "sync_siyuan": {},
-        },
-        session_value=lambda: "sess",
-        attachments=tracker,
-    )
+def _jobs(mode):
+    return {
+        "transcribe_diarize": {"mode": mode, "threshold": 0.2, "device": "cpu"},
+        "analyze": {"mode": "summary", "model": "gpt-4o"},
+        "sync_siyuan": {},
+    }
 
 
 def test_diarize_mode_override_wins_over_yaml():
@@ -73,96 +58,42 @@ def test_full_set_marks_items_so_a_later_delta_is_empty():
     assert again == []
 
 
-def test_per_chunk_payload_carries_only_new_notes_and_screenshots():
-    tracker = AttachmentTracker()
-    producer = _Producer()
-    pipeline = _pipeline("per_chunk", producer, tracker)
-
-    tracker.add_note("first")
-    assert pipeline.on_uploaded("a.flac") == "diarize_published"
-    tracker.add_shot(Shot(
-        id=new_attachment_id(),
-        at="2026-10-01T22:10:05+02:00",
-        s3_uri="s3://bucket/shot.png",
-        output="DP-1",
-        region=None,
-    ))
-    assert pipeline.on_uploaded("b.flac") == "diarize_published"
-
-    assert producer.messages[0]["audio_paths"] == ["s3://bucket/a.flac"]
-    assert [item["text"] for item in producer.messages[0]["annotations"]] == ["first"]
-    assert "screenshots" not in producer.messages[0]
-    assert producer.messages[0]["chain_agent"] is CHAIN_AGENT_OFF
-
-    assert producer.messages[1]["audio_paths"] == ["s3://bucket/b.flac"]
-    assert "annotations" not in producer.messages[1]
-    shot = producer.messages[1]["screenshots"][0]
-    assert shot["s3_uri"] == "s3://bucket/shot.png"
-    assert shot["output"] == "DP-1"
-    assert shot["region"] is None
-    assert producer.messages[1]["chain_agent"] is CHAIN_AGENT_OFF
-
-    tracker.add_note("after-last-chunk")
-    pipeline.finish_transcription()
-    pipeline.finish_transcription()
-    finalize = producer.messages[2]
-    assert finalize["command"] == "transcribe-diarize"
-    assert finalize["audio_paths"] == ["s3://bucket/b.flac"]
-    assert finalize["chain_agent"] == CHAIN_AGENT_SESSION_COMPLETED
-    assert [item["text"] for item in finalize["annotations"]] == ["after-last-chunk"]
-
-    pipeline.publish_session_close()
-    assert [message["command"] for message in producer.messages[3:]] == [
-        "analyze",
-        "sync-siyuan",
-    ]
-    assert "annotations" not in producer.messages[3]
-    assert "screenshots" not in producer.messages[3]
+def test_chunk_payload_carries_its_notes_and_never_chains():
+    note = {"id": "n", "at": "00:01.00", "text": "first"}
+    shot = {"id": "s", "at": "x", "s3_uri": "s3://bucket/shot.png", "output": "DP-1", "region": None}
+    message = chunk_payload("sess", "s3://bucket/a.flac", _jobs("per_chunk"), [note], [shot])
+    assert message["audio_paths"] == ["s3://bucket/a.flac"]
+    assert message["annotations"] == [note]
+    assert message["screenshots"] == [shot]
+    assert message["chain_agent"] is CHAIN_AGENT_OFF
+    bare = chunk_payload("sess", "s3://bucket/b.flac", _jobs("per_chunk"))
+    assert "annotations" not in bare and "screenshots" not in bare
 
 
-def test_per_chunk_chains_session_completed_only_on_finish():
-    tracker = AttachmentTracker()
-    producer = _Producer()
-    pipeline = _pipeline("per_chunk", producer, tracker)
-
-    assert pipeline.on_uploaded("a.flac") == "diarize_published"
-    assert pipeline.on_uploaded("b.flac") == "diarize_published"
-    assert pipeline.on_uploaded("c.flac") == "diarize_published"
-    assert all(m["chain_agent"] is CHAIN_AGENT_OFF for m in producer.messages)
-    assert sum(1 for m in producer.messages if m["command"] == "transcribe-diarize") == 3
-
-    pipeline.finish_transcription()
-    diarize = [m for m in producer.messages if m["command"] == "transcribe-diarize"]
-    assert len(diarize) == 4
-    assert diarize[-1]["chain_agent"] == CHAIN_AGENT_SESSION_COMPLETED
-    assert diarize[-1]["audio_paths"] == ["s3://bucket/c.flac"]
-    assert sum(
-        1 for m in diarize if m["chain_agent"] == CHAIN_AGENT_SESSION_COMPLETED
-    ) == 1
+def test_per_chunk_close_resends_only_the_last_chunk_with_the_late_notes():
+    early, late = {"id": "1", "text": "early"}, {"id": "2", "text": "late"}
+    diarize, analyze, sync = closing_payloads(
+        "sess", ["s3://b/1.flac", "s3://b/2.flac"], _jobs("per_chunk"), [early], [], [late], [],
+    )
+    assert diarize["audio_paths"] == ["s3://b/2.flac"]
+    assert diarize["annotations"] == [late]
+    assert diarize["chain_agent"] == CHAIN_AGENT_SESSION_COMPLETED
+    assert [analyze["command"], sync["command"]] == ["analyze", "sync-siyuan"]
+    assert "annotations" not in analyze and "screenshots" not in analyze
 
 
-def test_end_of_session_publishes_every_path_and_the_full_attachment_set():
-    tracker = AttachmentTracker()
-    producer = _Producer()
-    pipeline = _pipeline("end_of_session", producer, tracker)
+def test_end_of_session_close_sends_every_path_and_note():
+    early, late = {"id": "1", "text": "early"}, {"id": "2", "text": "late"}
+    diarize = closing_payloads(
+        "sess", ["s3://b/1.flac", "s3://b/2.flac"], _jobs("end_of_session"), [early], [], [late], [],
+    )[0]
+    assert diarize["audio_paths"] == ["s3://b/1.flac", "s3://b/2.flac"]
+    assert diarize["annotations"] == [early, late]
+    assert diarize["chain_agent"] == CHAIN_AGENT_SESSION_COMPLETED
 
-    assert pipeline.on_uploaded("a.flac") == "accumulated"
-    tracker.add_note("later")
-    assert pipeline.on_uploaded("b.flac") == "accumulated"
-    assert producer.messages == []
 
-    pipeline.finish_transcription()
-    pipeline.finish_transcription()
-    assert len(producer.messages) == 1
-    message = producer.messages[0]
-    assert message["command"] == "transcribe-diarize"
-    assert message["audio_paths"] == ["s3://bucket/a.flac", "s3://bucket/b.flac"]
-    assert [item["text"] for item in message["annotations"]] == ["later"]
-    assert message["chain_agent"] == CHAIN_AGENT_SESSION_COMPLETED
-
-    pipeline.publish_session_close()
-    assert producer.messages[1]["command"] == "analyze"
-    assert "annotations" not in producer.messages[1]
+def test_nothing_is_sent_for_a_take_without_audio():
+    assert closing_payloads("sess", [], _jobs("end_of_session")) == []
 
 
 def test_session_offset_is_cumulative_and_restart_keeps_notes(tmp_path):
@@ -171,21 +102,9 @@ def test_session_offset_is_cumulative_and_restart_keeps_notes(tmp_path):
 
     from pawnai_recorder.core.jobs import format_session_offset
     from pawnai_recorder.core.log import RecordingLogger
-    from pawnai_recorder.core.recording import MicrophoneStream
     from pawnai_recorder.core.session import RecordingSession
 
     assert format_session_offset(49.2) == "00:49.20"
-
-    stream = MicrophoneStream(
-        output_dir=str(tmp_path) + "/",
-        upload_enabled=False,
-        initial_chunk_index=1,
-    )
-    calls = []
-    stream._create_chunk_saving_thread = lambda frames, count: calls.append(count)
-    stream._recording_frames = [b"\x00\x00"]
-    assert stream.force_flush() is True
-    assert calls == [2]
 
     live = RecordingSession(
         output_dir=str(tmp_path) + "/",
@@ -253,7 +172,6 @@ def test_session_offset_is_cumulative_and_restart_keeps_notes(tmp_path):
     delta = (parsed - live._chunk_wall_start).total_seconds()
     assert abs(delta - fresh.offset_sec) < 1.5
 
-    live._pipeline = None
     live._stop_impl()
     assert live.elapsed_sec() >= 48
     old_tracker = live._attachments
@@ -263,32 +181,13 @@ def test_session_offset_is_cumulative_and_restart_keeps_notes(tmp_path):
     snap = live.snapshot()
     assert snap["notes"] == [] and snap["chunks"] == []
     assert snap["take_first_chunk"] == 1
-    # The previous pipeline still owns its notes for the end-of-session publish.
+    # The previous take still owns its notes for the end-of-session publish.
     assert [note.text for note in old_tracker.snapshot()[0]] == ["keep", "later"]
     # A late upload update from the previous recording does not leak in.
     stale_callback({"index": 2, "file_path": "old_02.flac", "status": "uploaded"})
     assert live.snapshot()["chunks"] == []
     live._chunk_callback()({"index": 1, "file_path": "new_01.flac", "status": "saving"})
     assert [c["file_path"] for c in live.snapshot()["chunks"]] == ["new_01.flac"]
-
-
-def test_force_flush_emits_partial_buffer_once(tmp_path):
-    from pawnai_recorder.core.recording import MicrophoneStream
-
-    stream = MicrophoneStream(
-        output_dir=str(tmp_path) + "/",
-        upload_enabled=False,
-        chunk_size=8,
-    )
-    calls = []
-    stream._create_chunk_saving_thread = lambda frames, count: calls.append((count, len(frames)))
-    stream._recording_frames = [b"\x00\x00", b"\x01\x00"]
-
-    assert stream.force_flush() is True
-    assert calls == [(1, 2)]
-    assert stream._recording_frames == []
-    assert stream.force_flush() is False
-    assert calls == [(1, 2)]
 
 
 def test_unset_device_is_resolved_before_portaudio_open(tmp_path, monkeypatch):
@@ -315,7 +214,6 @@ def test_unset_device_is_resolved_before_portaudio_open(tmp_path, monkeypatch):
 
     stream = MicrophoneStream(
         output_dir=str(tmp_path) + "/",
-        upload_enabled=False,
         device_id=None,
         chunk_size=2,
     )
@@ -332,32 +230,12 @@ def test_unset_device_is_resolved_before_portaudio_open(tmp_path, monkeypatch):
     )
 
     info = stream.start_recording()
+    stream.stop_recording()
 
     assert info["device_id"] == 4
     assert info["device_name"] == "pulse"
     assert opened["input_device_index"] == 4
     assert opened["rate"] == 48000
-
-
-def test_callback_flushes_when_the_chunk_fills(tmp_path):
-    import pyaudio
-
-    from pawnai_recorder.core.recording import MicrophoneStream
-
-    stream = MicrophoneStream(
-        output_dir=str(tmp_path) + "/",
-        upload_enabled=False,
-        chunk_size=2,
-    )
-    stream._accepting = True
-    calls = []
-    stream._create_chunk_saving_thread = lambda frames, count: calls.append((count, len(frames)))
-    assert stream._fill_buffer(b"\x00\x00", 1, None, None)[1] == pyaudio.paContinue
-    assert calls == []
-    stream._fill_buffer(b"\x00\x00", 1, None, None)
-    assert calls == [(1, 2)]
-    assert stream._recording_frames == []
-    assert stream.level_trace.since(-1)[0] == 2  # one envelope bin per (tiny) block
 
 
 def test_add_note_is_logged_only_while_recording(tmp_path):

@@ -35,7 +35,7 @@ import json
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 
 class RecordingLogger:
@@ -108,12 +108,12 @@ class RecordingLogger:
         session_id: str,
         chunk_index: int,
         file_path: str,
-        started_at: Optional[datetime],
+        started_at: Union[datetime, str, None],
         duration_sec: float,
         s3_object_key: Optional[str] = None,
         s3_uploaded: bool = False,
     ) -> None:
-        """Append a per-chunk record.
+        """Append a per-chunk record: once when the file is saved, again once uploaded.
 
         Args:
             session_id: Parent session identifier.
@@ -198,6 +198,20 @@ class RecordingLogger:
             "s3_uri": s3_uri,
         })
 
+    def notes_of(self, session_id: str) -> list:
+        """Logged notes of one take as payload dicts (used after a crash)."""
+        if not self._log_path.is_file():
+            return []
+        out = []
+        for line in self._log_path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get("type") == "note" and record.get("session_id") == session_id:
+                out.append({k: record.get(k) for k in ("id", "at", "text")})
+        return out
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -210,8 +224,10 @@ class RecordingLogger:
                 fh.write(line)
 
 
-def _iso(dt: Optional[datetime]) -> str:
+def _iso(dt: Union[datetime, str, None]) -> str:
     """Return a compact ISO 8601 string for *dt*, defaulting to now."""
+    if isinstance(dt, str):
+        return dt
     if dt is None:
         dt = datetime.now()
     return dt.replace(microsecond=0).isoformat()

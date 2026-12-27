@@ -353,7 +353,7 @@ def test_microphone_buffer_scales_to_device_rate(tmp_path, monkeypatch):
     monkeypatch.setattr(recording, "shared_pyaudio", lambda: FakeAudio())
     stream = recording.MicrophoneStream(
         rate=RATE, output_dir=str(tmp_path) + "/", chunk_size=120,
-        device_id=0, upload_enabled=False,
+        device_id=0,
     )
     stream.start_recording()
 

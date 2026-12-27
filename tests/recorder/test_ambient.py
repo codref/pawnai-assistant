@@ -356,6 +356,35 @@ def test_publish_failure_is_kept_and_can_be_retried(tmp_path):
     wait_for(lambda: cand.state == "published")
 
 
+def test_promoted_conversation_is_sent_after_a_restart(tmp_path):
+    mon = make_monitor(tmp_path, lambda a, sr: {"coherent": True, "title": "x", "slug": "x"})
+    run(mon, SPEECH, 6)
+    cand = only(mon)
+    wait_for(lambda: cand.state == "promoted")
+    mon._shutdown.set()  # the process goes away before the upload
+    run(mon, QUIET, 3.2)
+    assert cand.closed and mon.session.queue_producer.published == []
+
+    again = make_monitor(tmp_path, None)
+    again.resume_pending()
+    wait_for(lambda: again.candidates[cand.id].state == "published")
+    assert len(again.session.queue_producer.published) == 1
+
+
+def test_failed_publish_is_retried_without_help(tmp_path, monkeypatch):
+    import pawnai_recorder.core.ambient as amb_mod
+
+    monkeypatch.setattr(amb_mod, "RETRY_S", (0.05,))
+    mon = make_monitor(tmp_path, lambda a, sr: {"coherent": True, "title": "x", "slug": "x"})
+    mon.session.queue_producer = None
+    run(mon, SPEECH, 6)
+    cand = only(mon)
+    run(mon, QUIET, 3.2)
+    wait_for(lambda: cand.state == "failed")
+    mon.session.queue_producer = FakeProducer()
+    wait_for(lambda: cand.state == "published")
+
+
 # --------------------------------------------------------------------------- service routes
 
 

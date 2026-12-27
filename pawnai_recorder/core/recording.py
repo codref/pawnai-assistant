@@ -11,8 +11,8 @@ Main public classes
 :class:`MicrophoneStream`
     Streams audio from a PyAudio input device and saves it to disk in
     configurable chunks.  The stream is **non-blocking**: audio is captured
-    in a callback thread and written to files by separate daemon threads so
-    the caller only needs a lightweight polling loop.
+    in a callback thread and written by the take's own writer thread
+    (:mod:`pawnai_recorder.core.writer`).
 
 Timestamp / filename formatting
 -------------------------------
@@ -54,24 +54,15 @@ Examples::
 import atexit
 import datetime
 import os
-import subprocess
-import tempfile
 import threading
-from contextlib import contextmanager
+import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from threading import Thread
 from typing import Callable, Optional
 
 import numpy as np
 import pyaudio
-import soundfile as sf
 from loguru import logger
-
-try:
-    from pydub import AudioSegment
-    PYDUB_AVAILABLE = True
-except ImportError:
-    PYDUB_AVAILABLE = False
 
 from .config import (
     RATE, CHUNK, CHANNEL, RECORDING_CHUNK_SIZE, FILE_EXTENSION,
@@ -79,10 +70,11 @@ from .config import (
     TIMESTAMP_FORMAT, DATETIME_FORMAT,
 )
 from .processing import LevelTrace, apply_gain, calculate_db_level, peak_bins
-from .config import AppConfig
-from .log import RecordingLogger
-from .queue_producer import SessionQueueProducer
-from .s3_upload import S3Uploader
+from .capture import STALL_S
+from .writer import TakeMeta, TakeWriter, unique_stem
+
+# Seconds between attempts to reopen a dead input (longer than one buffer).
+_REOPEN_S = (2.0, 3.0, 5.0)
 
 # PortAudio crashes if Pa_Initialize / Pa_Terminate run on different threads,
 # or if a second instance is created while the first is still shutting down.
@@ -356,7 +348,14 @@ class RecordingEngine:
 
 
 class MicrophoneStream:
-    """Opens a recording stream as a generator yielding the audio chunks."""
+    """Capture from a PortAudio input device.
+
+    The PortAudio callback applies the gain, updates the meter and hands the
+    samples to a :class:`~pawnai_recorder.core.writer.TakeWriter`; it never
+    touches the disk or the network. PortAudio streams may only be opened on
+    one thread, so the owner calls :meth:`check` regularly: it notices a dead
+    or silent stream and reopens it.
+    """
 
     def __init__(
         self,
@@ -365,47 +364,36 @@ class MicrophoneStream:
         output_dir: str = "audio/",
         chunk_size: int = RECORDING_CHUNK_SIZE,
         device_id: Optional[int] = None,
-        show_level_meter: bool = True,
         gain_factor: float = 1.0,
         file_format: str = FILE_EXTENSION,
-        conversation_id: Optional[str] = None,
-        upload_enabled: bool = True,
         verbose: bool = False,
         timestamp_format: str = TIMESTAMP_FORMAT,
         datetime_format: str = DATETIME_FORMAT,
-        recording_logger: Optional[RecordingLogger] = None,
-        queue_producer: Optional[SessionQueueProducer] = None,
-        session_label: Optional[str] = None,
-        queue_job_config: Optional[dict] = None,
-        uploader: Optional[S3Uploader] = None,
-        pipeline: Optional[object] = None,
-        on_chunk: Optional[Callable[[dict], None]] = None,
-        initial_chunk_index: int = 0,
+        make_writer: Optional[Callable[..., TakeWriter]] = None,
+        on_lost: Optional[Callable[[str], None]] = None,
+        on_restored: Optional[Callable[[float], None]] = None,
     ) -> None:
-        """Initialize the microphone stream.
+        """Prepare a take (nothing is opened yet).
 
         Args:
-            rate: Sample rate in Hz
-            chunk: Chunk size in samples
-            output_dir: Output directory for recordings
-            chunk_size: Number of frames per chunk
-            device_id: Audio device ID to use
-            show_level_meter: Whether to show level meter
-            gain_factor: Input gain factor
-            file_format: Audio format (flac, ogg, wav, mp3, etc.)
-            conversation_id: Optional conversation ID for S3 uploads
-            upload_enabled: Whether S3 upload is enabled
-            verbose: Enable verbose/debug output
-            timestamp_format: Python format string for the session/chunk timestamp.
-                Supported placeholders: ``{ts}`` (datetime string), ``{device_id}``.
-                Example: ``'{ts}_dev{device_id}'``  →  ``'231015143022_dev3'``
-            datetime_format: strftime format applied to ``{ts}``.
-                Default: ``'%y%m%d%H%M%S'``
+            rate: Sample rate in Hz; the device's native rate replaces it at start.
+            chunk: Samples per PortAudio buffer at *rate*.
+            output_dir: Folder for the chunk files.
+            chunk_size: Seconds of audio per file.
+            device_id: PortAudio input index (``None`` = first one that opens).
+            gain_factor: Input gain.
+            file_format: flac, wav, ogg or mp3.
+            verbose: Keep the ALSA / PortAudio messages on stderr.
+            timestamp_format: Template for the file stem: ``{ts}``, ``{device_id}``.
+            datetime_format: strftime format of ``{ts}``.
+            make_writer: ``(stem, rate, device_name, device_id) -> TakeWriter``;
+                the default writes local files only.
+            on_lost: Called with the reason when audio stops arriving.
+            on_restored: Called with the gap in seconds when it is back.
 
         Raises:
-            ValueError: If MP3 format is requested with invalid sample rate or channels
+            ValueError: MP3 with an unsupported sample rate or channel count.
         """
-        # Validate MP3 format requirements
         if file_format.lower() == 'mp3':
             if rate != MP3_REQUIRED_RATE:
                 raise ValueError(
@@ -418,146 +406,72 @@ class MicrophoneStream:
 
         self._rate = rate
         self._chunk = chunk
-        self._channel = CHANNEL
-        self._sample_width = pyaudio.paInt16
         self._output_dir = output_dir
         self._chunk_size = chunk_size
         self._device_id = device_id
-        self._show_level_meter = show_level_meter
         self._gain_factor = gain_factor
         self._file_format = file_format
-        self._conversation_id = conversation_id
-        self._upload_enabled = upload_enabled
         self._verbose = verbose
-        self._current_db_level = 0
-        self.level_trace = LevelTrace()
-        self._timestamp_format = timestamp_format
-        self._datetime_format = datetime_format
+        self._make_writer = make_writer or self._local_writer
+        self._on_lost = on_lost
+        self._on_restored = on_restored
 
+        self._current_db_level = 0.0
+        self.level_trace = LevelTrace()
         self._audio_interface = None
         self._audio_stream = None
         self._accepting = False
+        self.writer: Optional[TakeWriter] = None
 
-        self._recording_frames = []
-        self._frames_lock = threading.Lock()
-        self._count = initial_chunk_index
-        self._session_id = self._build_timestamp(device_id=device_id)
-        self._uploader: Optional[S3Uploader] = uploader
+        self._last_audio = 0.0
+        self._lost = False
+        self._attempts = 0
+        self._next_try = 0.0
 
-        # Recording logger and session tracking
-        self._recording_logger = recording_logger
-        self._queue_producer = queue_producer
-        self._session_label = session_label
-        self._queue_job_config = queue_job_config or {}
-        self._pipeline = pipeline
-        self._on_chunk = on_chunk
-        self._session_started_at: Optional[datetime.datetime] = None
-        self._total_duration_sec: float = 0.0
-        self._save_lock = threading.Lock()
-        self._saving_threads: list = []
-        # S3 object keys collected across all chunks for the end-of-session
-        # transcribe-diarize message (used when mode == 'end_of_session'
-        # and no shared ChunkPipeline was supplied).
-        self._s3_upload_keys: list = []
-
-        if uploader is None:
-            self._initialize_uploader()
-
-        # Create output directory if it doesn't exist
-        Path(self._output_dir).mkdir(parents=True, exist_ok=True)
-
-    def _build_timestamp(
-        self,
-        dt: Optional[datetime.datetime] = None,
-        device_id: Optional[int] = None,
-    ) -> str:
-        """Build a timestamp string from the configured format.
-
-        Args:
-            dt: Datetime to format. Defaults to ``datetime.datetime.now()``.
-            device_id: Device ID to embed. Falls back to ``self._device_id`` when
-                omitted; uses the string ``'default'`` if neither is set.
-
-        Returns:
-            Formatted timestamp string ready to use in filenames.
-        """
-        if dt is None:
-            dt = datetime.datetime.now()
-        ts = dt.strftime(self._datetime_format)
-        dev = device_id if device_id is not None else (
-            self._device_id if self._device_id is not None else 'default'
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        ts = datetime.datetime.now().strftime(datetime_format)
+        device = device_id if device_id is not None else 'default'
+        self._session_id = unique_stem(
+            Path(output_dir), timestamp_format.format(ts=ts, device_id=device)
         )
-        return self._timestamp_format.format(ts=ts, device_id=dev)
 
-    def _initialize_uploader(self) -> None:
-        """Initialize optional S3 uploader from YAML configuration."""
-        if not self._upload_enabled:
-            logger.info('S3 upload disabled by CLI flag')
-            return
+    def _local_writer(self, stem: str, rate: int, device_name: str, device_id: Optional[int]) -> TakeWriter:
+        meta = TakeMeta(stem=stem, session=stem, rate=rate, file_format=self._file_format)
+        return TakeWriter(meta, self._output_dir, self._chunk_size)
 
-        try:
-            app_config = AppConfig()
-            s3_config = app_config.get_s3_config()
-            if not s3_config:
-                logger.warning('S3 upload disabled: no `s3` config found in .pawnai-recorder.yml')
-                return
-            self._uploader = S3Uploader.from_dict(s3_config)
-        except Exception as error:
-            logger.warning(f'S3 upload disabled: {error}')
+    @property
+    def session_id(self) -> str:
+        """Timestamp session id used in filenames and queue messages."""
+        return self._session_id
 
-    def start_recording(self) -> None:
-        """Start the recording stream."""
-        from contextlib import nullcontext
+    def get_current_db_level(self) -> float:
+        return self._current_db_level
 
-        silence = quiet_stderr() if not self._verbose else nullcontext()
-        with silence:
+    # ------------------------------------------------------------------ start / stop
+
+    def start_recording(self) -> dict:
+        """Open the device and start capturing."""
+        with self._quiet():
             self._audio_interface = shared_pyaudio()
-            self._accepting = True
             device_name = "unknown"
             try:
                 self._ensure_input_device()
                 device_name = str(self._device_id)
-                # Get device info and use its native sample rate
                 device_info = self._audio_interface.get_device_info_by_index(self._device_id)
-                device_sample_rate = int(device_info.get('defaultSampleRate', self._rate))
+                native = int(device_info.get('defaultSampleRate', self._rate))
                 device_name = device_info.get('name', 'Unknown')
-
-                # Update the rate to match device's native rate. Scale the
-                # buffer too: ``chunk_size`` counts buffers, so each buffer must
-                # keep its configured duration (CHUNK = 1 s at RATE) or chunks
-                # roll over early on 44.1/48 kHz devices.
-                if device_sample_rate != self._rate and self._rate:
-                    self._chunk = max(1, round(self._chunk * device_sample_rate / self._rate))
-                self._rate = device_sample_rate
-                self._session_started_at = datetime.datetime.now()
-
-                self._device_name = device_name
-                self._audio_stream = self._audio_interface.open(
-                    format=self._sample_width,
-                    channels=self._channel,
-                    rate=self._rate,
-                    input=True,
-                    input_device_index=self._device_id,
-                    frames_per_buffer=self._chunk,
-                    stream_callback=self._fill_buffer,
-                )
+                # Record at the device's own rate; the buffer keeps its duration.
+                if native != self._rate and self._rate:
+                    self._chunk = max(1, round(self._chunk * native / self._rate))
+                self._rate = native
+                self.writer = self._make_writer(self._session_id, self._rate, device_name, self._device_id)
+                self._last_audio = time.monotonic()
+                self._open_stream()
             except OSError as exc:
                 self._release_audio()
+                if self.writer is not None:
+                    self.writer.close()
                 raise OSError(format_input_open_error(self._device_id, device_name, exc)) from exc
-
-        if self._recording_logger is not None:
-            self._recording_logger.write_session_start(
-                session_id=self._session_id,
-                conversation_id=self._conversation_id,
-                device_id=self._device_id,
-                device_name=device_name,
-                sample_rate=self._rate,
-                channels=self._channel,
-                format=self._file_format,
-                started_at=self._session_started_at,
-                session_label=self._session_label,
-            )
-
         return {
             'session_id': self._session_id,
             'device_name': device_name,
@@ -565,6 +479,67 @@ class MicrophoneStream:
             'sample_rate': self._rate,
             'output_dir': self._output_dir,
         }
+
+    def stop_recording(self) -> None:
+        """Close the device and finish the last chunk file."""
+        self._release_audio()
+        writer = self.writer
+        if writer is None:
+            return
+        if self._lost:
+            writer.silence(time.monotonic() - self._last_audio)
+        if not writer.close():
+            raise RuntimeError("the last chunk is still being written")
+        logger.info('Microphone has been closed')
+
+    def force_flush(self) -> bool:
+        """Close the open chunk early. ``False`` when it is empty."""
+        return self.writer is not None and self.writer.flush()
+
+    # ------------------------------------------------------------------ watchdog
+
+    def check(self) -> None:
+        """Reopen the stream when audio stopped. Call it on the audio thread."""
+        if not self._accepting:
+            return
+        now = time.monotonic()
+        quiet = now - self._last_audio
+        limit = max(STALL_S, 3 * self._chunk / self._rate)
+        if not self._lost:
+            if quiet < limit:
+                return
+            self._lost = True
+            self._attempts = 0
+            self._next_try = now
+            reason = f"no audio for {quiet:.0f} s"
+            logger.warning(f"recorder: microphone lost: {reason}")
+            if self._on_lost is not None:
+                self._on_lost(reason)
+        if now < self._next_try:
+            return
+        self._next_try = now + _REOPEN_S[min(self._attempts, len(_REOPEN_S) - 1)]
+        self._attempts += 1
+        try:
+            with self._quiet():
+                self._close_stream()
+                self._open_stream()
+        except Exception as exc:
+            logger.warning(f"recorder: reopening the microphone failed: {exc}")
+
+    def _quiet(self):
+        return nullcontext() if self._verbose else quiet_stderr()
+
+    def _open_stream(self) -> None:
+        self._accepting = True
+        self._audio_stream = self._audio_interface.open(
+            format=pyaudio.paInt16,
+            channels=CHANNEL,
+            rate=self._rate,
+            input=True,
+            input_device_index=self._device_id,
+            frames_per_buffer=self._chunk,
+            stream_callback=self._fill_buffer,
+        )
 
     def _ensure_input_device(self) -> None:
         """Pick an openable input when the caller did not choose one.
@@ -592,16 +567,8 @@ class MicrophoneStream:
             )
         self._device_id = chosen
 
-    def _release_audio(self) -> None:
-        """Close this capture stream. The shared PyAudio instance stays up.
-
-        Terminating PortAudio here segfaults when the next take starts, and
-        when stop runs on a different thread from the one that opened it.
-        """
-        self._accepting = False
-        stream = self._audio_stream
-        self._audio_stream = None
-        self._audio_interface = None
+    def _close_stream(self) -> None:
+        stream, self._audio_stream = self._audio_stream, None
         if stream is None:
             return
         try:
@@ -614,84 +581,15 @@ class MicrophoneStream:
         except Exception:
             pass
 
-    def stop_recording(self) -> None:
-        """Close the recording stream and save any remaining frames."""
-        self._release_audio()
+    def _release_audio(self) -> None:
+        """Close this capture stream. The shared PyAudio instance stays up.
 
-        self._flush_partial_buffer()
-
-        # Wait for all chunk-saving threads to complete before writing session end
-        with self._save_lock:
-            threads_snapshot = list(self._saving_threads)
-        for t in threads_snapshot:
-            t.join(timeout=30.0)
-
-        if self._recording_logger is not None:
-            self._recording_logger.write_session_end(
-                session_id=self._session_id,
-                total_duration_sec=self._total_duration_sec,
-                chunk_count=self._count,
-            )
-
-        # End-of-session transcribe-diarize, after every chunk file is on disk.
-        if self._pipeline is not None:
-            self._pipeline.finish_transcription()
-        elif self._queue_producer is not None and self._s3_upload_keys:
-            from .jobs import (
-                CHAIN_AGENT_SESSION_COMPLETED,
-                DIARIZE_END_OF_SESSION,
-                build_transcribe_diarize_payload,
-            )
-
-            _td = self._queue_job_config.get('transcribe_diarize', {})
-            if _td.get('mode', DIARIZE_END_OF_SESSION) == DIARIZE_END_OF_SESSION:
-                self._queue_producer.publish(build_transcribe_diarize_payload(
-                    session=self._session_value(),
-                    audio_paths=list(self._s3_upload_keys),
-                    transcribe_config=_td,
-                    chain_agent=CHAIN_AGENT_SESSION_COMPLETED,
-                ))
-                logger.info(
-                    f'End-of-session transcribe-diarize published '
-                    f'({len(self._s3_upload_keys)} chunk(s))'
-                )
-
-        logger.info('Microphone has been closed')
-
-    def force_flush(self) -> bool:
-        """Close the current buffer early, save it, and upload it.
-
-        Matches the Android "Force upload chunk" action. A no-op when the
-        buffer is empty.
-
-        Returns:
-            ``True`` when a partial chunk was handed to a save thread.
+        Terminating PortAudio here segfaults when the next take starts, and
+        when stop runs on a different thread from the one that opened it.
         """
-        return self._flush_partial_buffer()
-
-    def _flush_partial_buffer(self) -> bool:
-        with self._frames_lock:
-            if not self._recording_frames:
-                return False
-            saving_frames = self._recording_frames[:]
-            self._recording_frames = []
-            self._count += 1
-            count = self._count
-        self._create_chunk_saving_thread(saving_frames, count)
-        return True
-
-    def _session_value(self) -> str:
-        if self._session_label is not None:
-            return self._session_label
-        return self._session_id
-
-    def _emit_chunk(self, info: dict) -> None:
-        if self._on_chunk is None:
-            return
-        try:
-            self._on_chunk(info)
-        except Exception as exc:
-            logger.warning(f'Chunk listener failed: {exc}')
+        self._accepting = False
+        self._close_stream()
+        self._audio_interface = None
 
     def _fill_buffer(
         self,
@@ -700,268 +598,24 @@ class MicrophoneStream:
         time_info: object,
         status_flags: object,
     ) -> tuple:
-        """Continuously collect data from the audio stream into the buffer.
-
-        Args:
-            in_data: The audio data as a bytes object
-            frame_count: The number of frames captured
-            time_info: The time information
-            status_flags: The status flags
-
-        Returns:
-            Tuple of (data, status_flag)
-        """
+        """PortAudio callback: meter the block and queue it for the writer."""
         if not self._accepting:
             return None, pyaudio.paComplete
 
-        # Apply gain to audio data
-        processed_data = apply_gain(in_data, self._gain_factor)
+        now = time.monotonic()
+        if self._lost:
+            gap, self._lost = now - self._last_audio, False
+            logger.warning(f"recorder: microphone is back after {gap:.1f} s")
+            if self.writer is not None:
+                self.writer.silence(gap)
+            if self._on_restored is not None:
+                self._on_restored(gap)
+        self._last_audio = now
 
-        # Calculate and update dB level for display (on processed data)
-        if self._show_level_meter:
-            self._current_db_level = calculate_db_level(processed_data, sample_width=2)
-        self.level_trace.push(peak_bins(np.frombuffer(processed_data, dtype=np.int16), self._rate))
-
-        saving_frames = None
-        count = 0
-        with self._frames_lock:
-            self._recording_frames.append(processed_data)
-            if len(self._recording_frames) >= self._chunk_size:
-                saving_frames = self._recording_frames[:]
-                self._recording_frames = []
-                self._count += 1
-                count = self._count
-        if saving_frames is not None:
-            self._create_chunk_saving_thread(saving_frames, count)
-
+        processed = apply_gain(in_data, self._gain_factor)
+        self._current_db_level = calculate_db_level(processed, sample_width=2)
+        samples = np.frombuffer(processed, dtype=np.int16)
+        self.level_trace.push(peak_bins(samples, self._rate))
+        if self.writer is not None:
+            self.writer.put(samples)
         return None, pyaudio.paContinue
-
-    def get_current_db_level(self) -> float:
-        """Get the current dB level.
-
-        Returns:
-            Current dB level
-        """
-        return self._current_db_level
-
-    @property
-    def session_id(self) -> str:
-        """Timestamp session id used in filenames and queue messages."""
-        return self._session_id
-
-    def _create_chunk_saving_thread(self, saving_frames, count):
-        """Create a thread to save audio chunk asynchronously.
-
-        Args:
-            saving_frames: Frames to save
-            count: Chunk count
-        """
-        created_at = self._build_timestamp()
-        chunk_started_at = datetime.datetime.now()
-
-        saving_thread = Thread(
-            target=self._save,
-            args=(saving_frames, count, created_at, chunk_started_at),
-            daemon=True,
-        )
-        saving_thread.start()
-        with self._save_lock:
-            self._saving_threads.append(saving_thread)
-        logger.info(f'Saving chunk {count} (session: {self._session_id})')
-
-    def _save(self, frames, count, start_time, chunk_started_at=None):
-        """Save audio frames to file.
-
-        Args:
-            frames: List of audio frames
-            count: Chunk number
-            start_time: Start timestamp string
-            chunk_started_at: datetime when this chunk started recording
-        """
-        # Ensure output directory has trailing slash
-        output_dir = self._output_dir if self._output_dir.endswith('/') else self._output_dir + '/'
-        filename = f'{output_dir}{self._session_id}_{count:02}.{self._file_format}'
-        self._emit_chunk({
-            "index": count,
-            "file_path": filename,
-            "status": "saving",
-            "duration_sec": 0.0,
-            "s3_object_key": None,
-            "error": None,
-        })
-
-        try:
-            # Convert byte frames to numpy audio array
-            audio_data = np.frombuffer(b''.join(frames), dtype=np.int16)
-
-            if self._file_format.lower() == 'mp3':
-                # Save MP3 format
-                self._save_mp3(filename, audio_data)
-            else:
-                # Normalize to float32 for soundfile (-1.0 to 1.0 range)
-                audio_data = audio_data.astype(np.float32) / 32768.0
-
-                # Write with soundfile (supports FLAC, OGG, WAV, etc.)
-                sf.write(filename, audio_data, self._rate, subtype='PCM_16')
-
-            duration_sec = len(frames) * self._chunk / self._rate
-            with self._save_lock:
-                self._total_duration_sec += duration_sec
-
-            s3_object_key: Optional[str] = None
-            s3_uploaded = False
-            if self._uploader:
-                try:
-                    s3_object_key = self._uploader.upload_file(
-                        local_path=filename,
-                        session_id=self._session_id,
-                        conversation_id=self._conversation_id,
-                    )
-                    s3_uploaded = True
-                    logger.info(f'Uploaded to S3: s3://{self._uploader.bucket}/{s3_object_key}')
-                    publish_status = self._publish_uploaded(s3_object_key)
-                except Exception as error:
-                    logger.warning(f'Upload failed for {filename}: {error}')
-                    publish_status = "upload_failed"
-            else:
-                publish_status = "saved"
-
-            if self._recording_logger is not None:
-                self._recording_logger.write_chunk(
-                    session_id=self._session_id,
-                    chunk_index=count,
-                    file_path=filename,
-                    started_at=chunk_started_at,
-                    duration_sec=duration_sec,
-                    s3_object_key=s3_object_key,
-                    s3_uploaded=s3_uploaded,
-                )
-
-            status = "saved"
-            if s3_uploaded:
-                status = "diarize_published" if publish_status == "diarize_published" else "uploaded"
-            elif self._uploader and not s3_uploaded:
-                status = "upload_failed"
-            self._emit_chunk({
-                "index": count,
-                "file_path": filename,
-                "status": status,
-                "duration_sec": duration_sec,
-                "s3_object_key": s3_object_key,
-                "error": None if status != "upload_failed" else "upload failed",
-            })
-
-            logger.info(f'Saved: {filename} ({len(frames)} frames)')
-        except Exception as e:
-            logger.error(f'Error saving {filename}: {e}')
-            self._emit_chunk({
-                "index": count,
-                "file_path": filename,
-                "status": "upload_failed",
-                "duration_sec": 0.0,
-                "s3_object_key": None,
-                "error": str(e),
-            })
-
-    def _publish_uploaded(self, object_key: str) -> str:
-        """Hand an uploaded object to the shared pipeline, or publish inline."""
-        if self._pipeline is not None:
-            return self._pipeline.on_uploaded(object_key)
-
-        if self._queue_producer is None or self._uploader is None:
-            return "accumulated"
-
-        from .jobs import DIARIZE_PER_CHUNK, build_transcribe_diarize_payload
-
-        td = self._queue_job_config.get('transcribe_diarize', {})
-        uri = f"s3://{self._uploader.bucket}/{object_key}"
-        if td.get('mode', 'end_of_session') == DIARIZE_PER_CHUNK:
-            self._queue_producer.publish(build_transcribe_diarize_payload(
-                session=self._session_value(),
-                audio_paths=[uri],
-                transcribe_config=td,
-            ))
-            return "diarize_published"
-
-        with self._save_lock:
-            self._s3_upload_keys.append(uri)
-        return "accumulated"
-
-    def _save_mp3(self, filename: str, audio_data: np.ndarray) -> None:
-        """Save audio data as MP3 file.
-
-        Args:
-            filename: Output MP3 file path
-            audio_data: Audio data as int16 numpy array
-
-        Raises:
-            RuntimeError: If MP3 encoding fails
-        """
-        if PYDUB_AVAILABLE:
-            # Use pydub if available
-            try:
-                audio_segment = AudioSegment(
-                    data=audio_data.tobytes(),
-                    sample_width=2,  # 16-bit = 2 bytes
-                    frame_rate=self._rate,
-                    channels=self._channel
-                )
-                audio_segment.export(filename, format="mp3", bitrate="192k")
-                return
-            except Exception as e:
-                logger.debug(f"Pydub MP3 encoding failed, trying ffmpeg: {e}")
-
-        # Fallback: Use ffmpeg command line
-        try:
-            self._save_mp3_with_ffmpeg(filename, audio_data)
-        except Exception as e:
-            logger.error(f"MP3 encoding failed: {e}")
-            raise
-
-    def _save_mp3_with_ffmpeg(self, filename: str, audio_data: np.ndarray) -> None:
-        """Save audio data as MP3 using ffmpeg command line.
-
-        Args:
-            filename: Output MP3 file path
-            audio_data: Audio data as int16 numpy array
-
-        Raises:
-            RuntimeError: If ffmpeg is not available or encoding fails
-        """
-        # Create a temporary WAV file
-        with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tmp:
-            tmp_wav = tmp.name
-            # Normalize to float32 for soundfile
-            audio_float = audio_data.astype(np.float32) / 32768.0
-            sf.write(tmp_wav, audio_float, self._rate, subtype='PCM_16')
-
-        try:
-            # Ensure output directory exists
-            output_path = Path(filename)
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            
-            # Use ffmpeg to convert WAV to MP3
-            cmd = [
-                'ffmpeg',
-                '-i', tmp_wav,
-                '-codec:a', 'libmp3lame',
-                '-b:a', '192k',
-                '-y',  # Overwrite output file without asking
-                filename
-            ]
-            result = subprocess.run(cmd, check=True, capture_output=True, text=True)
-            logger.debug(f"ffmpeg encoding complete for {filename}")
-        except FileNotFoundError:
-            raise RuntimeError(
-                "MP3 encoding requires either 'pydub' package or 'ffmpeg' command line tool. "
-                "Install with: pip install pydub or apt-get install ffmpeg"
-            )
-        except subprocess.CalledProcessError as e:
-            logger.error(f"ffmpeg stderr: {e.stderr}")
-            raise RuntimeError(f"ffmpeg MP3 encoding failed: {e.stderr}")
-        finally:
-            # Clean up temporary WAV file
-            try:
-                Path(tmp_wav).unlink()
-            except Exception as e:
-                logger.debug(f"Error cleaning up temp file {tmp_wav}: {e}")

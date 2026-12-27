@@ -16,7 +16,7 @@ from pawnai_recorder.core.config import (
 )
 from pawnai_recorder.core.jobs import with_diarize_mode
 from pawnai_recorder.core.log import RecordingLogger
-from pawnai_recorder.core.queue_producer import SessionQueueProducer
+from pawnai_recorder.core.queue_producer import LazyQueueProducer, SessionQueueProducer
 from pawnai_recorder.core.session import RecordingSession
 
 
@@ -43,7 +43,7 @@ def build_session(
     queue_job_config = config.get_queue_job_config()
     if diarize_mode is not None:
         queue_job_config = with_diarize_mode(queue_job_config, diarize_mode)
-    return RecordingSession(
+    session = RecordingSession(
         output_dir=output_dir,
         rate=int(config.get("rate", RATE)),
         chunk_size=int(config.get("chunk_size", RECORDING_CHUNK_SIZE)),
@@ -64,6 +64,8 @@ def build_session(
         screenshot_every=screenshot_every,
         app_config=config,
     )
+    session.recover()
+    return session
 
 
 def capture_config(config: AppConfig) -> dict:
@@ -106,7 +108,8 @@ def _screenshot_output(desktop: dict) -> Optional[str]:
     return None
 
 
-def _open_queue(config: AppConfig) -> Optional[SessionQueueProducer]:
+def _open_queue(config: AppConfig) -> Optional[LazyQueueProducer]:
+    """The configured queue, connected on first use (None = not configured)."""
     queue_cfg = config.get_queue_config()
     if not queue_cfg or not queue_cfg.get("enabled", True) or not queue_cfg.get("topic"):
         return None
@@ -114,14 +117,8 @@ def _open_queue(config: AppConfig) -> Optional[SessionQueueProducer]:
     if not s3_cfg:
         logger.warning("PawnQueue: no S3 config — publishing disabled")
         return None
-    try:
-        return SessionQueueProducer(
-            s3_config=s3_cfg,
-            topic=str(queue_cfg["topic"]),
-        )
-    except Exception as exc:
-        logger.warning(f"PawnQueue init failed: {exc} — publishing disabled")
-        return None
+    topic = str(queue_cfg["topic"])
+    return LazyQueueProducer(lambda: SessionQueueProducer(s3_config=s3_cfg, topic=topic))
 
 
 def ambient_source(config: AppConfig, configured: str = "") -> str:
@@ -165,4 +162,5 @@ def build_ambient(config: AppConfig, session: RecordingSession, *, base_dir=None
         chunk_s=float(session.chunk_size),
     )
     session.ambient = monitor
+    monitor.resume_pending()
     return monitor
