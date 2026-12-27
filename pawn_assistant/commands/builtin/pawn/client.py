@@ -172,6 +172,23 @@ class PawnClient:
             body["when"] = when  # "" still makes it a reminder; the server picks the time
         return self._json("POST", "/v1/assistants/drops", body) or {}
 
+    # ------------------------------------------------------------ planner
+
+    def events(self, date_from: str, date_to: str) -> list[dict]:
+        """Planner events of an inclusive local-date range."""
+        query = urllib.parse.urlencode({"from": date_from, "to": date_to})
+        out = self._json("GET", f"/v1/planner/events?{query}") or {}
+        return [e for e in out.get("data") or [] if isinstance(e, dict)]
+
+    def link_event(self, event_id: str, session_id: str) -> dict:
+        """The recording session of an event."""
+        path = f"/v1/planner/events/{urllib.parse.quote(event_id, safe='')}/link"
+        return self._json("POST", path, {"session_id": session_id}) or {}
+
+    def prepare_event(self, event_id: str) -> dict:
+        """Queue the agent run that writes the event's ``## Prep``."""
+        return self._json("POST", f"/v1/planner/events/{urllib.parse.quote(event_id, safe='')}/prep") or {}
+
     def models(self) -> list[str]:
         """Catalog ids the server offers (``GET /v1/pawn/models``)."""
         out = self._json("GET", "/v1/pawn/models") or {}

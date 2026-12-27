@@ -10,6 +10,7 @@ With ``commands.recorder.mode: remote`` the recorder token stays here
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Callable, Optional
 
 from fastapi import Body, FastAPI, HTTPException
@@ -18,6 +19,8 @@ from pawn_assistant.commands.builtin.recorder import RecorderCommand
 from pawn_assistant.commands.builtin.recorder.client import RecorderClient, RecorderError
 from pawn_assistant.commands.builtin.recorder.local import load_section
 from pawn_assistant.configui.assistant import AssistantConfig
+
+logger = logging.getLogger(__name__)
 
 ACTIONS = {"start", "stop", "flush", "note", "mark", "screenshot"}
 COMBINED_ACTIONS = {"create", "recreate", "remove", "persist", "unpersist"}
@@ -31,6 +34,13 @@ def _plugin(wl: Any) -> Optional[RecorderCommand]:
     get = getattr(commands, "get", None)
     cmd = get("recorder") if get is not None else None
     return cmd if isinstance(cmd, RecorderCommand) else None
+
+
+def _calls(wl: Any) -> Any:
+    """The ``calls`` plugin when it is on, else None."""
+    commands = getattr(wl, "commands", None)
+    enabled = getattr(commands, "is_enabled", None)
+    return commands.get("calls") if enabled is not None and enabled("calls") else None
 
 
 def recorder_status(wl: Any) -> dict:
@@ -62,6 +72,16 @@ def install_recorder_routes(app: FastAPI, config: AssistantConfig, loop: Callabl
         """Everything the start popover needs in one call."""
         c = client()
         return await call(lambda: start_options(c))
+
+    @app.get("/api/recorder/event")
+    async def event() -> dict:
+        """The planned call to name a take after (its own request: it asks pawn-server)."""
+        calls = _calls(loop())
+        try:
+            return {"event": await asyncio.to_thread(calls.current) if calls is not None else None}
+        except Exception as exc:  # noqa: BLE001 - PawnError: the form works without it
+            logger.info("no event suggestion: %s", exc)
+            return {"event": None}
 
     @app.get("/api/recorder/combined")
     async def combined_status() -> dict:
@@ -125,6 +145,10 @@ def install_recorder_routes(app: FastAPI, config: AssistantConfig, loop: Callabl
         c = client()
         if action == "start":
             label, sink, device_id = _start_args(body)
+            event_id = body.get("event_id")
+            calls = _calls(loop()) if isinstance(event_id, str) and event_id else None
+            if calls is not None:
+                return await call(lambda: calls.record(event_id, label, sink=sink, device_id=device_id))
             return await call(lambda: c.start(label, sink, device_id))
         if action == "note":
             text = str(body.get("text") or "").strip()

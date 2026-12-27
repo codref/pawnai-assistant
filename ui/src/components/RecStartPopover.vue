@@ -6,6 +6,7 @@ import {
   recorderApi,
   type CombinedAction,
   type CombinedStatus,
+  type RecEvent,
   type RecStartOptions,
 } from "@/api/settings";
 import { useHudUi } from "@/stores/ui";
@@ -25,6 +26,8 @@ const busy = ref(false);
 const sinkBusy = ref<CombinedAction | null>(null);
 const error = ref("");
 const sinkNote = ref("");
+const event = ref<RecEvent | null>(null); // the planned call, when there is one
+const forEvent = ref(false);
 const rec = useRecorder();
 const ambient = computed(() => rec.ambient);
 const ambientBusy = ref(false);
@@ -74,6 +77,21 @@ async function load() {
   }
 }
 onMounted(load);
+// On its own: it asks pawn-server, and the form must not wait for that.
+onMounted(async () => {
+  try {
+    event.value = (await recorderApi.event()).event;
+  } catch {
+    /* no suggestion */
+  }
+});
+
+function pickEvent() {
+  if (!event.value) return;
+  forEvent.value = !forEvent.value;
+  name.value = null;
+  typed.value = forEvent.value ? event.value.label : "";
+}
 
 function onInput(v: string) {
   typed.value = v;
@@ -89,7 +107,9 @@ async function start() {
   busy.value = true;
   error.value = "";
   try {
-    await recorderApi.start(toStartBody(finalName.value, source.value));
+    const body = toStartBody(finalName.value, source.value);
+    if (forEvent.value && event.value) body.event_id = event.value.event_id;
+    await recorderApi.start(body);
     rememberSource(source.value);
     emit("started");
   } catch (e) {
@@ -125,6 +145,9 @@ async function sink(action: CombinedAction) {
     <div v-else-if="loadError" class="rsp-err">{{ loadError }} <button type="button" class="hud-btn" @click="load">Retry</button></div>
 
     <template v-else>
+      <button v-if="event" type="button" class="hud-btn rsp-event" :aria-pressed="forEvent" @click="pickEvent">
+        {{ forEvent ? "✓" : "＋" }} {{ event.title }}
+      </button>
       <label class="rsp-label" for="rsp-name">Session</label>
       <q-select
         for="rsp-name"
@@ -158,7 +181,8 @@ async function sink(action: CombinedAction) {
         </template>
       </q-select>
       <div class="rsp-hint">
-        <template v-if="!finalName">Empty: a new session with a timestamp name.</template>
+        <template v-if="forEvent && finalName">Linked to “{{ event?.title }}” in the planner.</template>
+        <template v-else-if="!finalName">Empty: a new session with a timestamp name.</template>
         <template v-else-if="attaching">Adds a take to the existing session “{{ finalName }}”.</template>
         <template v-else>New session “{{ finalName }}”.</template>
       </div>
@@ -275,6 +299,11 @@ async function sink(action: CombinedAction) {
   letter-spacing: 0.08em;
   color: var(--rec);
   margin-bottom: 0.2rem;
+}
+.rsp-event {
+  text-align: left;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
 }
 .rsp-label {
   color: var(--muted);

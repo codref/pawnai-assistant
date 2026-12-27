@@ -169,6 +169,8 @@ def register_device(server_url: str, shared_token: str, name: str) -> DeviceIden
 
 #: Live tools the Linux assistant runs (see the device plugin).
 DESKTOP_CAPABILITIES = ("speak", "notify", "timer_set")
+#: Added while the calls module is on (a briefing before each planned call).
+CALL_CAPABILITIES = ("call_brief",)
 #: Added while the media module is on and mpv is installed (library playback).
 MEDIA_CAPABILITIES = ("media_play", "media_control")
 #: Added while "Lend my browser to Pawn" is on and Browse is connected

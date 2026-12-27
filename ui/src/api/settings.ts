@@ -107,6 +107,16 @@ export interface RecStartBody {
   label?: string | null;
   sink?: string | null;
   device_id?: number | null;
+  /** Planner event this take records: the server links the two. */
+  event_id?: string;
+}
+
+/** The planned call running now or about to start. */
+export interface RecEvent {
+  event_id: string;
+  title: string;
+  start: string;
+  label: string;
 }
 
 export interface CombinedStatus {
@@ -169,6 +179,7 @@ export const recorderApi = {
   act: (action: "start" | "stop" | "flush" | "mark" | "screenshot") => api("POST", `/api/recorder/${action}`, {}),
   start: (body: RecStartBody = {}) => api("POST", "/api/recorder/start", { label: null, ...body }),
   options: () => api<RecStartOptions>("GET", "/api/recorder/options"),
+  event: () => api<{ event: RecEvent | null }>("GET", "/api/recorder/event"),
   combined: (action: CombinedAction) => api<CombinedStatus>("POST", `/api/recorder/combined/${action}`, {}),
   note: (text: string) => api("POST", "/api/recorder/note", { text }),
 };

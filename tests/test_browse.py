@@ -479,10 +479,10 @@ def test_capabilities_follow_toggle_and_connection(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     t = [0.0]
     rig.browse.mono = lambda: t[0]
-    from pawn_assistant.server_api import MEDIA_CAPABILITIES
+    from pawn_assistant.server_api import CALL_CAPABILITIES, MEDIA_CAPABILITIES
 
     media = rig.dev.media()
-    base = list(DESKTOP_CAPABILITIES) + (list(MEDIA_CAPABILITIES) if media and media.available() else [])
+    base = list(DESKTOP_CAPABILITIES) + list(CALL_CAPABILITIES) + (list(MEDIA_CAPABILITIES) if media and media.available() else [])
     assert rig.dev.capabilities() == base
     rig.lend()
     assert rig.dev.capabilities() == base + list(BROWSE_CAPABILITIES)

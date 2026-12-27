@@ -70,6 +70,16 @@ export function rememberedSource(options: SourceOption[]): string {
   return saved && options.some((o) => o.value === saved) ? saved : "default";
 }
 
+/** The monitor picked last, for takes started without the form (mic numbers change, so not those). */
+export function rememberedSink(): string | undefined {
+  try {
+    const saved = localStorage.getItem(LAST_SOURCE_KEY);
+    return saved?.startsWith("sink:") ? saved.slice(5) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function rememberSource(value: string): void {
   try {
     localStorage.setItem(LAST_SOURCE_KEY, value);

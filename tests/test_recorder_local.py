@@ -99,7 +99,7 @@ def host(tmp_path, monkeypatch):
     h = RecorderHost(cfg)
     h.backend, h.built, h.port = backend, built, port  # type: ignore[attr-defined]
     h.start()
-    _wait(lambda: h.ready)
+    _wait(lambda: h.ready and h._httpd is not None)
     yield h
     h.stop()
 

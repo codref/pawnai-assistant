@@ -9,6 +9,8 @@ YAML ``commands.device`` block names an identity), this plugin:
   posted back so the agent's tool call returns;
 * reports presence: ``active`` on each wake/turn, ``idle`` after
   ``idle_after_s``, ``away`` on shutdown, plus a heartbeat;
+* hands ``call_brief`` (a call starts soon) to the ``calls`` plugin,
+  advertised while it is on (else the server sends a plain ``notify``);
 * hands ``media_play`` / ``media_control`` (library playback) to the
   ``media`` plugin, advertised while it is on and mpv is installed;
 * hands ``browse_read`` / ``browse_act`` / ``browse_run`` and the workflow
@@ -168,10 +170,24 @@ class DeviceCommand(Command):
             return None
         return reg.get("media")
 
+    def calls(self) -> Any:
+        """The ``calls`` plugin when it is on, else None."""
+        reg = self.ctx.registry if self.ctx else None
+        if reg is None or not reg.is_enabled("calls"):
+            return None
+        return reg.get("calls")
+
     def capabilities(self) -> list[str]:
-        from pawn_assistant.server_api import BROWSE_CAPABILITIES, DESKTOP_CAPABILITIES, MEDIA_CAPABILITIES
+        from pawn_assistant.server_api import (
+            BROWSE_CAPABILITIES,
+            CALL_CAPABILITIES,
+            DESKTOP_CAPABILITIES,
+            MEDIA_CAPABILITIES,
+        )
 
         caps = list(DESKTOP_CAPABILITIES)
+        if self.calls() is not None:
+            caps += list(CALL_CAPABILITIES)
         media = self.media()
         try:
             if media is not None and media.available():
@@ -314,6 +330,11 @@ class DeviceCommand(Command):
             if media is None:
                 return "error", {}, "the media module is off"
             return media.handle(tool, args)
+        if tool == "call_brief":
+            calls = self.calls()
+            if calls is None:
+                return "error", {}, "the calls module is off"
+            return calls.receive(args)
         if tool == "speak":
             text = str(args.get("text") or "").strip()
             if not text:
