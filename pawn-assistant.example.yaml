@@ -463,10 +463,16 @@ barge_in:
   require_aec: true
 
 listen:
-  # Mute the wake word (and spoken replies) while a recording runs, so PAWN
-  # never talks into a take: manual | manual+ambient | off. The HUD mic chip
-  # overrides it either way until the take starts or stops.
-  mute_while_recording: manual
+  # What PAWN does while a recording runs (it never talks into one, except "off"):
+  #   commands        the wake word works, for recorder commands only (stop, note,
+  #                   mark, screenshot, status); replies are shown, not spoken
+  #   manual          no wake word during manual takes
+  #   manual+ambient  nor during ambient captures
+  #   off             recordings change nothing
+  # The HUD mic chip overrides the listening part until the take starts or stops.
+  mute_while_recording: commands
+  # Wake score needed during a take; null = wake.threshold + 0.15.
+  take_threshold: null
 
 beep:
   freq_hz: 880.0

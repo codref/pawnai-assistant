@@ -1,10 +1,13 @@
 <script setup lang="ts">
 // Mast REC control: idle → a REC button that starts a take; recording → a live
-// "● REC hh:mm:ss · ch NN" chip (click stops); offline → greyed "REC ⨯".
-// Idle click opens the start popover (session name, source, combined sink);
-// shift-click, or `quick` (the pill window), starts right away with the defaults.
+// "● REC hh:mm:ss · ch NN" chip; offline → greyed "REC ⨯". It turns into NO SIGNAL
+// when the source stops, and counts uploads after the take.
+// Idle click opens the start popover (session name, source, combined sink),
+// a click during a take its controls. Shift-click, or `quick` (the pill window),
+// starts right away; the pill stops on a second click.
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import RecStartPopover from "@/components/RecStartPopover.vue";
+import RecTakeMenu from "@/components/RecTakeMenu.vue";
 import { recorderApi } from "@/api/settings";
 import { errorText } from "@/api/http";
 import { onSecond } from "@/lib/ticker";
@@ -17,6 +20,9 @@ const rec = useRecorder();
 const log = useLog();
 const hud = useHudUi();
 const menu = ref(false);
+const focus = ref<"stop" | "note">("stop");
+const arming = ref(false); // pill: "click again to stop"
+let disarm: ReturnType<typeof setTimeout> | undefined;
 const now = ref(Date.now());
 let stopTick: (() => void) | null = null;
 
@@ -26,12 +32,43 @@ watch(
     stopTick?.();
     stopTick = on ? onSecond(() => (now.value = Date.now())) : null;
     now.value = Date.now();
+    menu.value = false;
+    arming.value = false;
   },
   { immediate: true },
 );
-onBeforeUnmount(() => stopTick?.());
+watch(
+  () => rec.menuRequest.seq,
+  () => {
+    if (props.quick || !rec.online) return;
+    focus.value = rec.menuRequest.focus;
+    menu.value = true;
+  },
+);
+onBeforeUnmount(() => {
+  stopTick?.();
+  clearTimeout(disarm);
+});
 
 const clock = computed(() => fmtClock(rec.elapsedAt(now.value)));
+const silent = computed(() => Math.floor(rec.silentAt(now.value)));
+const phase = computed(() => {
+  if (rec.state === "starting" || rec.state === "stopping") return `${rec.state.toUpperCase()}…`;
+  return "";
+});
+const sending = computed(() => {
+  const d = rec.delivery;
+  if (!d || rec.recording) return "";
+  return d.total > 1 ? `${d.done}/${d.total}` : "…";
+});
+const title = computed(() => {
+  if (!rec.online) return "Recorder not reachable";
+  if (rec.lost) return "No audio arrives from the source: trying to reconnect. What is said now is not recorded.";
+  if (rec.recording) return props.quick ? "Stop recording (click twice)" : "Recording controls (R)";
+  if (rec.delivery?.error) return `Uploads are waiting, everything is saved here: ${rec.delivery.error}`;
+  if (sending.value) return "Sending the last recording";
+  return props.quick ? "Start recording" : "Start recording… (shift-click: start now)";
+});
 // Ambient: "listening" (outline) while idle; "capturing" (amber pulse) while a conversation is open.
 const amb = computed(() => {
   const a = rec.ambient;
@@ -52,8 +89,15 @@ function onAmb(ev: MouseEvent) {
 
 async function toggle(ev: MouseEvent) {
   if (rec.busy) return;
-  if (!rec.recording && !props.quick && !ev.shiftKey) {
+  if (!props.quick && (rec.recording || !ev.shiftKey)) {
+    focus.value = "stop";
     menu.value = !menu.value;
+    return;
+  }
+  if (rec.recording && !arming.value) {
+    arming.value = true;
+    clearTimeout(disarm);
+    disarm = setTimeout(() => (arming.value = false), 3000);
     return;
   }
   rec.busy = true;
@@ -73,18 +117,25 @@ async function toggle(ev: MouseEvent) {
     v-if="!rec.status.disabled"
     type="button"
     class="hud-chip rec"
-    :class="{ on: rec.recording, off: !rec.online, busy: rec.busy }"
+    :class="{ on: rec.recording, off: !rec.online, busy: rec.busy || !!phase, lost: rec.lost, waiting: !!rec.delivery?.error && !rec.recording }"
     :disabled="!rec.online || rec.busy"
     :aria-pressed="rec.recording"
-    :title="rec.online ? (rec.recording ? 'Stop recording' : quick ? 'Start recording' : 'Start recording… (shift-click: start now)') : 'Recorder not reachable'"
-    :aria-haspopup="!quick && !rec.recording ? 'dialog' : undefined"
-    :aria-expanded="!quick && !rec.recording ? menu : undefined"
+    :title="title"
+    :aria-haspopup="!quick ? 'dialog' : undefined"
+    :aria-expanded="!quick ? menu : undefined"
     @click="toggle"
   >
     <template v-if="!rec.online">REC ⨯</template>
-    <template v-else-if="rec.recording"><i class="dot" aria-hidden="true" />REC {{ clock }} · ch {{ chunk }}</template>
+    <template v-else-if="phase"><i class="dot" aria-hidden="true" />{{ phase }}</template>
+    <template v-else-if="arming"><i class="dot" aria-hidden="true" />STOP? click again</template>
+    <template v-else-if="rec.lost"><span role="alert">⚠ NO SIGNAL {{ fmtClock(rec.lostAt(now)) }}</span></template>
+    <template v-else-if="rec.recording">
+      <i class="dot" aria-hidden="true" />REC {{ clock }} · ch {{ chunk }}
+      <span v-if="silent" class="amb capturing" title="Nothing but silence: is this the right source?">SILENT {{ silent }}s</span>
+    </template>
     <template v-else>
       <i class="dot idle" aria-hidden="true" />REC
+      <span v-if="sending" class="amb">⇪ {{ sending }}</span>
       <span
         v-if="amb"
         class="amb"
@@ -102,7 +153,8 @@ async function toggle(ev: MouseEvent) {
       :offset="[0, 6]"
       class="rec-menu"
     >
-      <RecStartPopover v-if="menu" @started="menu = false" @cancel="menu = false" />
+      <RecTakeMenu v-if="menu && rec.recording" :focus="focus" @close="menu = false" />
+      <RecStartPopover v-else-if="menu" @started="menu = false" @cancel="menu = false" />
     </q-menu>
   </button>
 </template>
@@ -129,6 +181,14 @@ async function toggle(ev: MouseEvent) {
   color: var(--rec);
   border-color: var(--rec);
   box-shadow: 0 0 12px rgba(255, 45, 85, 0.25);
+}
+.rec.lost {
+  color: #fff;
+  background: var(--fault);
+  border-color: var(--fault);
+}
+.rec.waiting {
+  border-color: var(--amber);
 }
 .rec.off {
   opacity: 0.6;

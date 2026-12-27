@@ -187,7 +187,9 @@ class Settings:
     # Listen mode: which recordings auto-mute the wake word (and spoken output)
     # while they run — "manual" (REC takes), "manual+ambient" (takes and ambient
     # captures), or "off". The HUD can override in both directions.
-    mute_while_recording: str = "manual"
+    mute_while_recording: str = "commands"
+    # Wake score needed during a take. None = wake.threshold + 0.15.
+    take_threshold: Optional[float] = None
     # HUD prompt presets: {label: text} (or a YAML list of {label, text, when}
     # with when = always | recording | idle).
     ui_prompts: Any = field(default_factory=dict)
@@ -230,13 +232,19 @@ class Settings:
 
     @property
     def recording_mute_mode(self) -> str:
-        """``mute_while_recording`` normalized: ``manual`` | ``manual+ambient`` | ``off``."""
+        """``mute_while_recording`` normalized: ``commands`` | ``manual`` | ``manual+ambient`` | ``off``."""
         raw = str(self.mute_while_recording or "").strip().lower().replace(" ", "")
         if raw in ("off", "false", "no", "none", "0"):
             return "off"
         if raw in ("manual+ambient", "all", "ambient", "both"):
             return "manual+ambient"
-        return "manual"
+        return "manual" if raw == "manual" else "commands"
+
+    @property
+    def take_wake_threshold(self) -> float:
+        if self.take_threshold is not None:
+            return float(self.take_threshold)
+        return min(0.95, float(self.wake_threshold) + 0.15)
 
     def prompt_presets(self) -> list[dict[str, str]]:
         """``hud.prompts`` cleaned up for the HUD (bad entries are dropped)."""
@@ -376,6 +384,7 @@ YAML_KEYS: dict[tuple[str, str], str] = {
     ("barge_in", "arm_ms"): "barge_in_arm_ms",
     ("barge_in", "require_aec"): "barge_in_require_aec",
     ("listen", "mute_while_recording"): "mute_while_recording",
+    ("listen", "take_threshold"): "take_threshold",
     ("hud", "prompts"): "ui_prompts",
 }
 

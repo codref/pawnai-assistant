@@ -36,6 +36,7 @@ from pawn_assistant.audio.gain import InputGain
 from pawn_assistant.audio.debug_dump import DebugAudioDump
 from pawn_assistant.config import Settings
 from pawn_assistant.lang import LanguageTracker, guess_from_text
+from pawn_assistant.pipeline.listen_policy import ListenPolicy
 from pawn_assistant.pipeline.streaming_asr import (
     StreamingSettings,
     ZipformerASR,
@@ -130,13 +131,8 @@ def _text_lang(text: str, lang: str) -> str:
 class WakeLoop:
     """Background audio pipeline that publishes meters and events."""
 
-    # Listen mode (see ``wake_pause_reason``): class defaults so loops built
-    # without __init__ (tests) behave like a fresh one.
-    _listen_override: Optional[bool] = None
-    _rec_manual = False
-    _rec_ambient = False
+    # Class defaults so loops built without __init__ (tests) behave like a fresh one.
     _hush = False
-    _silent_turn = False
     _typed_turn = False
     # Follow-up listen: when its window closes (monotonic s), and whether the
     # last follow-up transcript was dropped as noise (re-listen, no turn).
@@ -265,6 +261,7 @@ class WakeLoop:
         self.ctx.languages = lambda: self.language.allowed
         self.ctx.busy = lambda: self._state not in (State.IDLE, State.STIR, State.FAULT)
         self.ctx.set_recording = self.set_recording
+        self.ctx.may_speak = lambda: self.listen.may_speak
 
         self.debug: Optional[DebugAudioDump] = None
         if settings.debug_audio_dir:
@@ -312,11 +309,7 @@ class WakeLoop:
         self._last_status: Optional[dict[str, Any]] = None
         self._rss_cache = (0.0, -1.0)  # (value_mb, monotonic stamp)
         # Listen mode: None = follow the recorder, True/False = HUD / tray override.
-        self._listen_override = None
-        self._rec_manual = False  # a manual REC take is running
-        self._rec_ambient = False  # an ambient capture is open
         self._hush = False  # HUD "stop speaking": end the turn in IDLE, no re-listen
-        self._silent_turn = False  # this turn's replies are text only (no TTS)
         self._typed_turn = False  # this turn came from the HUD prompt dock
         self._typed: "queue.Queue[str]" = queue.Queue(maxsize=4)
         self._lock = threading.Lock()
@@ -348,6 +341,7 @@ class WakeLoop:
                 "aec": self.aec_active,
                 "barge_in": self.barge_in_ready,
                 "wake_paused": self.wake_paused,
+                "listen_mode": self.listen_mode,
                 "wake_pause_reason": self.wake_pause_reason,
                 "wake_override": self.wake_override,
                 "recording_active": self.recording_active,
@@ -722,6 +716,7 @@ class WakeLoop:
             "sample_rate": self.settings.sample_rate,
             "stream_rate": self.capture.device_info.stream_rate,
             "wake_paused": self.wake_paused,
+            "listen_mode": self.listen_mode,
             "wake_pause_reason": self.wake_pause_reason,
             "wake_override": self.wake_override,
             "recording_active": self.recording_active,
@@ -755,56 +750,76 @@ class WakeLoop:
     # ------------------------------------------------------------ listen mode
 
     @property
+    def listen(self) -> ListenPolicy:
+        """The rules for listening and speaking (see :mod:`.listen_policy`)."""
+        policy = self.__dict__.get("_listen_policy")
+        if policy is None:
+            policy = self._listen_policy = ListenPolicy(
+                lambda: getattr(getattr(self, "settings", None), "recording_mute_mode", "commands")
+            )
+        return policy
+
+    @property
     def wake_paused(self) -> bool:
         """The wake word is not scored (HUD / tray pause, or a recording runs)."""
-        return self.wake_pause_reason is not None
+        return self.listen.pause_reason is not None
 
     @wake_paused.setter
     def wake_paused(self, value: bool) -> None:  # legacy: same as an override
-        self._listen_override = bool(value)
+        self.listen.override = bool(value)
 
     @property
     def wake_override(self) -> Optional[bool]:
         """None = follow the recorder; True / False = forced paused / live."""
-        return self._listen_override
+        return self.listen.override
 
     @property
     def recording_active(self) -> bool:
-        """A recording that mutes PAWN (per ``listen.mute_while_recording``) runs."""
-        mode = getattr(getattr(self, "settings", None), "recording_mute_mode", "manual")
-        if mode == "off":
-            return False
-        return bool(self._rec_manual or (mode == "manual+ambient" and self._rec_ambient))
+        return self.listen.recording_active
 
     @property
     def wake_pause_reason(self) -> Optional[str]:
-        """``"user"`` (forced pause), ``"recording"`` (auto) or None (listening)."""
-        override = self._listen_override
-        if override is not None:
-            return "user" if override else None
-        return "recording" if self.recording_active else None
+        return self.listen.pause_reason
+
+    @property
+    def listen_mode(self) -> str:
+        """``live`` | ``take`` (recorder commands only, silent) | ``paused``."""
+        return self.listen.mode
+
+    def _wake_needs(self) -> float:
+        """Wake score needed now: stricter while people talk into a recording."""
+        if self.listen.mode == "take":
+            return self.settings.take_wake_threshold
+        return self.settings.wake_threshold
 
     def set_wake_paused(self, paused: Optional[bool]) -> None:
         """HUD / tray override: True = pause, False = listen, None = follow recordings."""
-        self._listen_override = None if paused is None else bool(paused)
+        self.listen.override = None if paused is None else bool(paused)
         self._next_status = 0.0  # tell clients on the next meter tick
-        logger.info(
-            "wake word %s (%s)",
-            "paused" if self.wake_paused else "listening",
-            "auto" if paused is None else "override",
-        )
+        logger.info("listen mode %s (%s)", self.listen.mode, "auto" if paused is None else "override")
 
     def set_recording(self, manual: bool, ambient: bool = False) -> None:
-        """Recorder → loop. A take starting or stopping drops a forced *listen*
-        override, so every take mutes PAWN; a user *pause* is kept, so PAWN
-        stays muted after the take ends too."""
-        before = self.recording_active
-        self._rec_manual, self._rec_ambient = bool(manual), bool(ambient)
-        if self.recording_active != before:
-            if self._listen_override is False:
-                self._listen_override = None
+        """Recorder → loop: a take or an ambient capture started or ended."""
+        if self.listen.set_recording(manual, ambient):
             self._next_status = 0.0
-            logger.info("recording %s — listen mode follows it", "started" if self.recording_active else "ended")
+            logger.info("recording %s — listen mode %s",
+                        "started" if self.recording_active else "ended", self.listen.mode)
+            if self.recording_active and self._state == State.SPEAK:
+                self.stop_speaking()  # do not finish the sentence into the take
+
+    def _cue(self, *, freq: float = 1.0, ms: Optional[int] = None, volume: float = 1.0, block: bool = False) -> None:
+        """A beep, unless a recording would pick it up."""
+        if not self.listen.may_speak:
+            return
+        play_beep(
+            sample_rate=self.settings.sample_rate,
+            freq_hz=self.settings.beep_freq_hz * freq,
+            duration_ms=self.settings.beep_duration_ms if ms is None else ms,
+            volume=self.settings.beep_volume * volume,
+            block=block,
+        )
+        if not block:
+            self._wake_mute_until = time.monotonic() + (self.settings.beep_mute_ms / 1000.0)
 
     # ------------------------------------------------------- HUD stop / typing
 
@@ -879,7 +894,6 @@ class WakeLoop:
 
         self._clear_barge()
         self._typed_turn = True
-        self._silent_turn = self.wake_pause_reason == "recording"  # never talk into a take
         self._asr_thread = threading.Thread(target=_worker, name="pawn-typed", daemon=True)
         self._asr_thread.start()
 
@@ -1001,7 +1015,7 @@ class WakeLoop:
         muted = time.monotonic() < self._wake_mute_until
 
         if self._state in _BUSY_STATES:
-            if self._state == State.SPEAK and self.barge_in_ready and not self.wake_paused:
+            if self._state == State.SPEAK and self.barge_in_ready and self.listen.mode == "live":
                 self._score_barge_in(frame)
             else:
                 # No AEC: never score PAWN's own voice.
@@ -1025,9 +1039,9 @@ class WakeLoop:
                     harvest.on_score(
                         self._wake_score,
                         self.settings.stir_threshold,
-                        self.settings.wake_threshold,
+                        self._wake_needs(),
                     )
-            if self._wake_score >= self.settings.wake_threshold:
+            if self._wake_score >= self._wake_needs():
                 self._on_wake()
             elif self._wake_score >= self.settings.stir_threshold:
                 self._set_state(State.STIR)
@@ -1377,15 +1391,7 @@ class WakeLoop:
             )
         self._set_state(State.AWAKE)
         self._emit_event({"type": "event", "name": "beep"})
-        play_beep(
-            sample_rate=self.settings.sample_rate,
-            freq_hz=self.settings.beep_freq_hz,
-            duration_ms=self.settings.beep_duration_ms,
-            volume=self.settings.beep_volume,
-        )
-        self._wake_mute_until = time.monotonic() + (
-            self.settings.beep_mute_ms / 1000.0
-        )
+        self._cue()
         self.wake.reset()
         self._utterance = []
         self._silence_ms = 0.0
@@ -1527,7 +1533,6 @@ class WakeLoop:
 
         self._clear_barge()  # a late barge from the previous reply must not mute this one
         self._typed_turn = False
-        self._silent_turn = False
         self._asr_thread = threading.Thread(
             target=_worker, name="pawn-asr", daemon=True
         )
@@ -1540,7 +1545,10 @@ class WakeLoop:
         if self.router is None:
             return None
         self._set_state(State.THINK)
-        result = self.router.handle(text)
+        if self.listen.mode == "take" and not self._typed_turn:
+            result = self.router.handle_take(text)
+        else:
+            result = self.router.handle(text)
         self._emit_event(result.as_event())
         if result.source == "floor":
             self._say_sentences(result.reply)
@@ -1560,7 +1568,10 @@ class WakeLoop:
         canonical text is spoken instead.
         """
         lang = self._lang()
-        if self.phraser is None or not self.phraser.applies(intent) or not canonical:
+        if (
+            self.phraser is None or not canonical or not self.listen.may_speak
+            or not self.phraser.applies(intent)
+        ):
             # Sentence by sentence: a long answer (pawn's, via an opener)
             # starts playing after its first sentence is synthesized.
             self._say_sentences(canonical, kind=kind, lang=_text_lang(canonical, lang))
@@ -1624,15 +1635,18 @@ class WakeLoop:
             "tts_ms": 0.0,
             **extra,
         }
-        if self.tts is None or self._silent_turn:
-            payload["silent"] = bool(self._silent_turn)
+        if self.tts is None or not self.listen.may_speak:
+            payload["silent"] = not self.listen.may_speak
             self._emit_event(payload)
             return
         try:
             speech = self.tts.synthesize(text, lang or self._lang())
             payload["tts_ms"] = round(speech.synth_ms, 1)
+            silent = not self.listen.may_speak  # a take started meanwhile
+            if silent:
+                payload["silent"] = True
             self._emit_event(payload)
-            if self._barged():
+            if silent or self._barged():
                 return
             play_pcm(
                 speech.pcm,
@@ -1860,7 +1874,6 @@ class WakeLoop:
 
         self._clear_barge()
         self._typed_turn = False
-        self._silent_turn = False
         self._asr_thread = threading.Thread(target=_worker, name="pawn-long-turn", daemon=True)
         self._asr_thread.start()
 
@@ -1894,7 +1907,6 @@ class WakeLoop:
 
         self._clear_barge()
         self._typed_turn = False
-        self._silent_turn = False
         self._asr_thread = threading.Thread(target=_worker, name="pawn-park-turn", daemon=True)
         self._asr_thread.start()
 
@@ -1926,7 +1938,7 @@ class WakeLoop:
         journal = getattr(self, "journal", None)
         if journal is not None:
             journal.end_turn()
-        typed, self._typed_turn, self._silent_turn = self._typed_turn, False, False
+        typed, self._typed_turn = self._typed_turn, False
         noise, self._followup_noise = self._followup_noise, False
         if self._hush:
             # HUD stop: no beep, no re-listen, and the conversation is over.
@@ -1936,6 +1948,12 @@ class WakeLoop:
             if ctx is not None and ctx.floor is not None:
                 logger.info("stop speaking: %s releases the floor", ctx.floor)
                 ctx.floor = None
+            self._return_to_idle()
+            return
+        if self.listen.mode != "live" and not typed:
+            # A recording runs: one command per wake word, no open conversation.
+            self._clear_barge()
+            self.ctx.floor = None
             self._return_to_idle()
             return
         if typed and not self._barged():
@@ -1979,12 +1997,7 @@ class WakeLoop:
         self._set_state(State.AWAKE)
         if beep:
             self._emit_event({"type": "event", "name": "beep", "kind": "followup"})
-            play_beep(
-                sample_rate=self.settings.sample_rate,
-                freq_hz=self.settings.beep_freq_hz * 1.25,
-                duration_ms=max(60, int(self.settings.beep_duration_ms * 0.6)),
-                volume=self.settings.beep_volume * 0.6,
-            )
+            self._cue(freq=1.25, ms=max(60, int(self.settings.beep_duration_ms * 0.6)), volume=0.6)
         self._wake_mute_until = time.monotonic() + (self.settings.beep_mute_ms / 1000.0)
         self.capture.drain()
         self.capture.start_utt_record()
@@ -2000,13 +2013,7 @@ class WakeLoop:
             self._followup_deadline = time.monotonic() + self._listen_wait_ms / 1000.0
         self._set_state(State.AWAKE)
         self._emit_event({"type": "event", "name": "beep", "kind": "barge"})
-        play_beep(
-            sample_rate=self.settings.sample_rate,
-            freq_hz=self.settings.beep_freq_hz,
-            duration_ms=self.settings.beep_duration_ms,
-            volume=self.settings.beep_volume,
-        )
-        self._wake_mute_until = time.monotonic() + (self.settings.beep_mute_ms / 1000.0)
+        self._cue()
         self.capture.drain()
         self.capture.start_utt_record()
         self._prefetch_models()
@@ -2052,26 +2059,17 @@ class WakeLoop:
         if alert.lang:
             self.ctx.lang = alert.lang  # speak it in the language it was asked in
 
-        silent = self.wake_pause_reason == "recording"  # never talk into a take
-
         def _alert() -> None:
             try:
-                for _ in range(max(0, alert.beeps) if not silent else 0):
+                for _ in range(max(0, alert.beeps)):
                     if self._barged():
                         break
-                    play_beep(
-                        sample_rate=self.settings.sample_rate,
-                        freq_hz=self.settings.beep_freq_hz * 1.5,
-                        duration_ms=180,
-                        volume=self.settings.beep_volume,
-                        block=True,
-                    )
+                    self._cue(freq=1.5, ms=180, block=True)
                 self._reply(alert.intent, "", alert.text, kind="alert")
             finally:
                 self._after_turn()
 
         self._clear_barge()
         self._typed_turn = False
-        self._silent_turn = silent
         self._asr_thread = threading.Thread(target=_alert, name="pawn-alert", daemon=True)
         self._asr_thread.start()

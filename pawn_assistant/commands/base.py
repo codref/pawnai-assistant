@@ -167,6 +167,10 @@ class CommandContext:
     # Set by the voice loop: the recorder reports (manual take running,
     # ambient capture open) so listen mode can mute PAWN during recordings.
     set_recording: Callable[[bool, bool], None] = lambda _manual, _ambient: None
+    # False while a sound would end up in a recording.
+    may_speak: Callable[[], bool] = lambda: True
+    # A manual take is running: note phrases belong to it.
+    taking: bool = False
     # Set by the voice loop: lock the turn language ("auto" | code → accepted?)
     # and the languages PAWN is configured for.
     set_language: Callable[[str], bool] = lambda _mode: False
@@ -203,6 +207,9 @@ class Command:
     # cue goes to the intent model before the conversation gets it; one-word
     # cues of 5+ letters also match words that sound alike ("taimer").
     cues: tuple[str, ...] = ()
+    # Intents that also work by voice while a recording runs. Keep them quick
+    # and visual: no conversation, no spoken answer.
+    during_take: tuple[str, ...] = ()
     # lang → intent → few-shot rows for reply phrasing.
     phrasing: dict[str, dict[str, tuple[Shot, ...]]] = {}
     # Widget files next to the plugin module, served at /plugins/<name>/<file>.

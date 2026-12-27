@@ -54,7 +54,10 @@ test("notifications: stop, upload failure, fault, offline", () => {
   const h = (state = "IDLE") => ({ state });
   assert.deepEqual(notifications(null, { health: h(), recorder: rec(true) }), []);
   assert.deepEqual(notifications({ health: h(), recorder: rec(true) }, { health: h(), recorder: rec(true) }), []);
-  assert.equal(notifications({ health: h(), recorder: rec(true, 0) }, { health: h(), recorder: rec(true, 1) })[0].title, "Upload failed");
+  assert.equal(notifications({ health: h(), recorder: rec(true, 0) }, { health: h(), recorder: rec(true, 1) })[0].title, "Upload waiting");
+  const lost = { ...rec(true), source: { ok: false } };
+  assert.equal(notifications({ health: h(), recorder: rec(true) }, { health: h(), recorder: lost })[0].title, "Recording: no signal");
+  assert.deepEqual(notifications({ health: h(), recorder: lost }, { health: h(), recorder: lost }), []);
   assert.equal(notifications({ health: h(), recorder: rec(true) }, { health: h(), recorder: rec(false) })[0].body, "00:01:30 · 3 chunks");
   assert.equal(notifications({ health: h(), recorder: null }, { health: h("FAULT"), recorder: null })[0].title, "PAWN fault");
   assert.equal(notifications({ health: h(), recorder: null }, { health: null, recorder: null })[0].title, "PAWN offline");

@@ -43,11 +43,34 @@ def status_of(snap: Optional[dict[str, Any]], reachable: bool) -> dict[str, Any]
         "chunks": [{"index": int(c.get("index", 0)), "status": c.get("status") or ""} for c in chunks],
         "pending_uploads": int(snap.get("pending_uploads") or 0),
         "notes": len(snap.get("notes") or []),
+        "state": snap.get("state") or ("recording" if snap.get("recording") else "idle"),
+        "source": _source(snap.get("source")),
+        "delivery": _delivery(snap.get("delivery")),
         "screenshots_enabled": bool(snap.get("screenshots_enabled")),
         "last_error": snap.get("last_error"),
         "ambient": ambient_of(snap),
         "received_at_ms": round(time.time() * 1000),
     }
+
+
+def _source(raw: Any) -> dict[str, Any]:
+    """Is audio arriving? (An older recorder does not say: assume it is.)"""
+    raw = raw if isinstance(raw, dict) else {}
+    gaps = raw.get("gaps") or []
+    return {
+        "ok": bool(raw.get("ok", True)),
+        "lost_sec": round(float(raw.get("lost_sec") or 0.0), 1),
+        "silent_sec": round(float(raw.get("silent_sec") or 0.0), 1),
+        "gaps_sec": round(sum(float(g.get("duration_sec") or 0.0) for g in gaps), 1),
+    }
+
+
+def _delivery(raw: Any) -> Optional[dict[str, Any]]:
+    """Chunks of finished and running takes still on their way (None = all sent)."""
+    if not isinstance(raw, dict) or not raw.get("takes"):
+        return None
+    total, waiting = int(raw.get("chunks_total") or 0), int(raw.get("chunks_waiting") or 0)
+    return {"done": max(0, total - waiting), "total": total, "error": raw.get("error")}
 
 
 def ambient_of(snap: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -145,8 +168,14 @@ def diff_events(prev: Optional[dict[str, Any]], cur: dict[str, Any]) -> list[dic
         if s.get("id") not in seen:
             out.append({"name": "screenshot_taken", "output": s.get("output") or ""})
     out.extend(ambient_events(prev, cur))
+    ok_before, ok_now = _source(prev.get("source"))["ok"], _source(cur.get("source"))["ok"]
+    if now and ok_before and not ok_now:
+        out.append({"name": "source_lost", "error": cur.get("last_error")})
+    elif was and ok_now and not ok_before:
+        gaps = (cur.get("source") or {}).get("gaps") or [{}]
+        out.append({"name": "source_restored", "gap_sec": gaps[-1].get("duration_sec")})
     err = cur.get("last_error")
-    if err and err != prev.get("last_error"):
+    if err and err != prev.get("last_error") and ok_now:  # a lost source has its own event
         out.append({"name": "error", "message": str(err)})
     if was and not now:
         out.append({

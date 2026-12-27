@@ -16,7 +16,9 @@ export const useListen = defineStore("listen", () => {
   const reason = computed<PauseReason>(() => (tel.status.wake_pause_reason as PauseReason) ?? null);
   /** null = follows recordings; true / false = forced muted / live. */
   const override = computed<boolean | null>(() => tel.status.wake_override ?? null);
-  /** A recording that mutes PAWN runs (listen.mute_while_recording). */
+  /** During a take PAWN hears recorder commands only and replies on screen. */
+  const take = computed(() => tel.status.listen_mode === "take");
+  /** A recording PAWN has to respect runs (listen.mute_while_recording). */
   const recording = computed(() => !!tel.status.recording_active);
   /** PAWN is working on / speaking a reply: the stop button applies. */
   const busy = computed(() => BUSY.includes(tel.state));
@@ -26,10 +28,9 @@ export const useListen = defineStore("listen", () => {
     return socket.send({ type: "set_listen", paused: next });
   }
 
-  /** Flip mute; landing on what auto would pick drops the override. */
+  /** Flip mute; a second flip goes back to following recordings. */
   function toggle(): boolean {
-    const want = !paused.value;
-    return set(want === recording.value ? null : want);
+    return set(override.value === null ? !paused.value : null);
   }
 
   /** Cut PAWN off now (no re-listen). False when there is nothing to stop. */
@@ -38,5 +39,5 @@ export const useListen = defineStore("listen", () => {
     return socket.send({ type: "stop_speaking" });
   }
 
-  return { paused, reason, override, recording, busy, set, toggle, stopSpeaking };
+  return { paused, take, reason, override, recording, busy, set, toggle, stopSpeaking };
 });

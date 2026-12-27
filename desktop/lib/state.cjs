@@ -20,6 +20,7 @@ function trayView(health, recorder) {
   let icon = paused && state === "IDLE" ? "paused" : ICON_FOR[state] || "idle";
   if (recording) icon += "-rec";
   const parts = [`PAWN — ${paused && state === "IDLE" ? "wake paused" : state.toLowerCase()}`];
+  if (recording && lostSource(recorder)) parts.push("NO SIGNAL");
   if (recording) parts.push(`recording ${clock(recorder.elapsed_sec || 0)}`);
   else if (recorder && recorder.reachable === false && !recorder.disabled) parts.push("recorder offline");
   return { icon, tooltip: parts.join(" · "), state, recording, paused };
@@ -35,6 +36,10 @@ function failedCount(recorder) {
   return ((recorder && recorder.chunks) || []).filter((c) => c.status === "upload_failed").length;
 }
 
+function lostSource(recorder) {
+  return !!(recorder && recorder.source && recorder.source.ok === false);
+}
+
 /** Notifications between two polls: [{title, body}]. */
 function notifications(prev, cur) {
   const out = [];
@@ -45,8 +50,11 @@ function notifications(prev, cur) {
   if (was.recording && now.recording === false && now.reachable !== false) {
     out.push({ title: "Recording stopped", body: `${clock(was.elapsed_sec || 0)} · ${(was.chunks || []).length} chunks` });
   }
+  if (now.recording && lostSource(now) && !lostSource(was)) {
+    out.push({ title: "Recording: no signal", body: "No audio arrives from the source. What is said now is not recorded." });
+  }
   if (now.recording && failedCount(now) > failedCount(was)) {
-    out.push({ title: "Upload failed", body: `${failedCount(now)} chunk(s) of this take failed to upload` });
+    out.push({ title: "Upload waiting", body: `${failedCount(now)} chunk(s) saved here, the upload will be retried` });
   }
   const s0 = prev.health && prev.health.state;
   const s1 = cur.health && cur.health.state;

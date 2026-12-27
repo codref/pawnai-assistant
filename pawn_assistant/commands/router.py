@@ -385,7 +385,48 @@ class CommandRouter:
             return False
         return len(strip_fillers(normalize(text)).split()) > self.command_max_words
 
+    def _take_note(self, text: str) -> Optional[CommandResult]:
+        """During a take every note phrase is a note of that recording, before
+        any other command that listens for the same words."""
+        cmd = self.registry.get("recorder") if self.ctx.taking else None
+        match = getattr(cmd, "note_match", None)
+        hit = match(text) if match is not None else None
+        if hit is None or self.registry.handler_for(hit.intent) is None:
+            return None
+        self._question = None
+        result = CommandResult(
+            text=text, intent=hit.intent, slots=hit.slots, source="fastpath", score=hit.score, rule="take-note",
+        )
+        return self._finish(result, text, None)
+
+    def handle_take(self, text: str) -> CommandResult:
+        """A spoken command while a recording runs: only what commands allow in
+        ``during_take``. No model and no conversation, so nothing said in the
+        meeting can reach either."""
+        t0 = time.perf_counter()
+        self._question = None
+        noted = self._take_note(text)
+        if noted is not None:
+            return noted
+        fast = self.fastpath.match(text)
+        if fast is not None:
+            cmd = self.registry.command_for(fast.intent)
+            if cmd is not None and fast.intent in cmd.during_take:
+                return self._finish(CommandResult(
+                    text=text, intent=fast.intent, slots=fast.slots, source="fastpath",
+                    parse_ms=(time.perf_counter() - t0) * 1000.0, score=fast.score, rule="take",
+                ), text, None)
+        logger.info("not a recorder command during a take: %r", text)
+        return CommandResult(
+            text=text, intent=UNKNOWN, source="none", rule="take-refused",
+            parse_ms=(time.perf_counter() - t0) * 1000.0,
+            reply=self.ctx.t("Non durante una registrazione.", "Not during a recording."),
+        )
+
     def handle(self, text: str) -> CommandResult:
+        noted = self._take_note(text)
+        if noted is not None:
+            return noted
         owner = self.floor_owner()
         if text.strip() and self.is_long(text):
             return self._handle_long(text, owner)

@@ -18,7 +18,11 @@ import { installRecorderFeed } from "./lib/recorderFeed";
 import { setTickerClock } from "./lib/ticker";
 import { trackVisibility } from "./lib/visibility";
 import { toggleWake } from "./lib/wake";
+import { errorText } from "./api/http";
+import { recorderApi } from "./api/settings";
 import { useAudioRoute } from "./stores/audioRoute";
+import { useLog } from "./stores/log";
+import { useRecorder } from "./stores/recorder";
 import { useWidgets } from "./stores/widgets";
 
 const app = createApp(App);
@@ -35,6 +39,12 @@ installRecorderFeed();
 installShortcuts();
 addShortcut("s", () => void router.push("/settings"));
 addShortcut("p", () => void toggleWake());
+// Recorder: R opens the start form or the take's controls (Stop is focused), N a note, B marks now.
+addShortcut("r", () => useRecorder().openMenu("stop"));
+addShortcut("n", () => useRecorder().recording && useRecorder().openMenu("note"));
+addShortcut("b", () => {
+  if (useRecorder().recording) recorderApi.act("mark").catch((e) => useLog().push("fault", `recorder: ${errorText(e)}`, [], "⚠"));
+});
 addShortcut("o", () => void useAudioRoute().cycle());
 const widgets = useWidgets();
 setTickerClock(() => widgets.now());

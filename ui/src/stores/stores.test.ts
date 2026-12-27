@@ -262,6 +262,35 @@ describe("language", () => {
   });
 });
 
+describe("recorder signal", () => {
+  const take = (extra: object = {}) => ({ reachable: true, recording: true, elapsed_sec: 0, ...extra });
+
+  it("warns after 20 s of silence, and not while the source is lost", async () => {
+    const { useRecorder } = await import("./recorder");
+    const rec = useRecorder();
+    rec.setStatus({ reachable: true, recording: false });
+    rec.setStatus(take());
+    const t0 = Date.now();
+    rec.pushLevel(-90, [0, 0]);
+    expect(rec.silentAt(t0 + 10_000)).toBe(0);
+    expect(rec.silentAt(t0 + 25_000)).toBeGreaterThan(20);
+    rec.pushLevel(-30, [0.2]);
+    expect(rec.silentAt(Date.now() + 10_000)).toBe(0);
+    rec.setStatus(take({ source: { ok: false, lost_sec: 4, silent_sec: 0, gaps_sec: 0 } }));
+    expect(rec.lost).toBe(true);
+    expect(rec.silentAt(Date.now() + 60_000)).toBe(0);
+    expect(rec.lostAt(Date.now() + 2_000)).toBeGreaterThan(5.5);
+  });
+
+  it("assumes a signal when an older recorder does not report it", async () => {
+    const { useRecorder } = await import("./recorder");
+    const rec = useRecorder();
+    rec.setStatus(take());
+    expect(rec.lost).toBe(false);
+    expect(rec.state).toBe("recording");
+  });
+});
+
 describe("listen", () => {
   const spy = () => {
     const sent: Record<string, unknown>[] = [];

@@ -1091,7 +1091,7 @@ class PawnCommand(Command):
         if push:
             self._push_chat(ctx, status=ctx.t("penso…", "thinking…"))
 
-        cue = threading.Timer(self.thinking_cue_s, self.cue)
+        cue = threading.Timer(self.thinking_cue_s, lambda: self.cue() if ctx.may_speak() else None)
         cue.daemon = True
         cue.start()
         controls: list[str] = []

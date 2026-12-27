@@ -88,8 +88,16 @@ export function onRecorderEvent(ev: RecEvent): void {
       break;
     case "upload_failed":
       rec.failSeq++;
-      log.push("fault", `chunk ${ch(ev.index)} upload failed${ev.error ? ` · ${ev.error}` : ""}`, [], "⚠");
-      notify("negative", `Chunk ${ch(ev.index)} upload failed`, String(ev.error ?? ""));
+      log.push("fault", `chunk ${ch(ev.index)} not uploaded yet, will retry${ev.error ? ` · ${ev.error}` : ""}`, [], "⚠");
+      notify("warning", `Chunk ${ch(ev.index)} not uploaded yet`, `It is saved here and will be retried. ${ev.error ?? ""}`.trim());
+      break;
+    case "source_lost":
+      log.push("fault", `NO SIGNAL · ${ev.error ?? "the source stopped"}`, [], "⚠");
+      notify("negative", "Recording: no signal", "No audio arrives from the source. Trying to reconnect…");
+      break;
+    case "source_restored":
+      log.push("rec", `signal back · ${Math.round(Number(ev.gap_sec ?? 0))} s lost`, [], "▶");
+      notify("positive", "Recording: signal is back", `${Math.round(Number(ev.gap_sec ?? 0))} s were lost`);
       break;
     case "note_added":
       log.push("rec", `note: ${ev.text}`, [], "✎");

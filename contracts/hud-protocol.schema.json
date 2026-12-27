@@ -1253,6 +1253,16 @@
           "title": "Recording Active",
           "type": "boolean"
         },
+        "listen_mode": {
+          "default": "live",
+          "enum": [
+            "live",
+            "take",
+            "paused"
+          ],
+          "title": "Listen Mode",
+          "type": "string"
+        },
         "llm_backend": {
           "anyOf": [
             {
@@ -1317,6 +1327,7 @@
         "wake_pause_reason",
         "wake_override",
         "recording_active",
+        "listen_mode",
         "llm_backend",
         "tts_backend",
         "asr_backend",

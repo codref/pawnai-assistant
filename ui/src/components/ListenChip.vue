@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// Mast mic chip: is PAWN listening for the wake word? A recording mutes it on
-// its own (listen.mute_while_recording); click flips it either way (P), and
+// Mast mic chip: is PAWN listening for the wake word? A recording limits or mutes
+// it (listen.mute_while_recording); click flips it either way (P), and
 // "auto" drops the override so it follows recordings again.
 import { computed } from "vue";
 import { useListen } from "@/stores/listen";
@@ -8,7 +8,7 @@ import { useListen } from "@/stores/listen";
 const listen = useListen();
 
 const label = computed(() => {
-  if (!listen.paused) return "LIVE";
+  if (!listen.paused) return listen.take ? "REC CMDS" : "LIVE";
   return listen.reason === "recording" ? "MUTED · REC" : "MUTED";
 });
 const title = computed(() => {
@@ -16,8 +16,8 @@ const title = computed(() => {
     ? listen.reason === "recording"
       ? "Muted while recording: PAWN does not hear the wake word and replies as text only."
       : "Muted: the wake word is ignored."
-    : listen.override === false && listen.recording
-      ? "Listening during the recording (override): PAWN may speak into the take."
+    : listen.take
+      ? "Recording: PAWN hears stop, note, mark, screenshot and status, and answers on screen only."
       : "Listening for the wake word.";
   return `${head} Click to ${listen.paused ? "listen" : "mute"} (P).`;
 });
@@ -41,7 +41,7 @@ const title = computed(() => {
       v-if="listen.override !== null"
       type="button"
       class="hud-chip auto"
-      title="Follow recordings again (mute during takes, listen otherwise)"
+      title="Follow recordings again"
       @click="listen.set(null)"
     >
       ↺ AUTO

@@ -97,8 +97,9 @@ SCHEMA = Schema(
             F("arm_ms", "int", 300, "Ignore the first part of each reply.", apply="live", min=0, max=3000, step=50, unit="ms"),
             F("require_aec", "bool", True, "Off without echo cancellation (PAWN's own voice would reach the wake model)."),
         )),
-        Section("listen", "Listen mode", group="Listening", help="Mute the wake word (and spoken replies) while a recording runs. The HUD mic chip overrides it either way.", fields=(
-            F("mute_while_recording", "enum", "manual", "Which recordings mute PAWN: manual takes, takes and ambient captures, or none.", apply="live", options=("manual", "manual+ambient", "off")),
+        Section("listen", "Listen mode", group="Listening", help="What PAWN does while a recording runs. It never makes a sound into a recording it respects. The HUD mic chip overrides the listening part.", fields=(
+            F("mute_while_recording", "enum", "commands", "commands: during a take the wake word works for recorder commands only, with replies on screen. manual: no wake word during takes. manual+ambient: nor during ambient captures. off: ignore recordings.", apply="live", options=("commands", "manual", "manual+ambient", "off")),
+            F("take_threshold", "float", None, "Wake score needed during a take. Unset = wake threshold + 0.15.", apply="live", nullable=True, null_label="wake + 0.15", min=0.05, max=0.99, step=0.01),
         )),
         Section("aec", "Echo cancellation", group="Listening", help="PipeWire module-echo-cancel: PAWN hears the wake word over its own voice and the radio. Check with `pawn-assistant aec check`.", fields=(
             F("enabled", "bool", False, "Capture from the echo-cancelled source (audio.device is then ignored)."),

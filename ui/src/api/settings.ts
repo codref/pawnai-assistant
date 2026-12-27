@@ -166,7 +166,7 @@ export const recorderApi = {
   setSource: (source: string) => api("POST", "/api/recorder/ambient/source", { source }),
   candidate: (id: string, action: CandidateAction, label?: string) =>
     api("POST", `/api/recorder/ambient/candidates/${encodeURIComponent(id)}/${action}`, label ? { label } : {}),
-  act: (action: "start" | "stop" | "flush" | "screenshot") => api("POST", `/api/recorder/${action}`, {}),
+  act: (action: "start" | "stop" | "flush" | "mark" | "screenshot") => api("POST", `/api/recorder/${action}`, {}),
   start: (body: RecStartBody = {}) => api("POST", "/api/recorder/start", { label: null, ...body }),
   options: () => api<RecStartOptions>("GET", "/api/recorder/options"),
   combined: (action: CombinedAction) => api<CombinedStatus>("POST", `/api/recorder/combined/${action}`, {}),

@@ -51,6 +51,8 @@ class StatusMessage(_Msg):
     wake_pause_reason: Optional[Literal["user", "recording"]] = None
     wake_override: Optional[bool] = None
     recording_active: bool = False
+    # "take" = a recording runs: recorder commands only, replies on screen.
+    listen_mode: Literal["live", "take", "paused"] = "live"
     # Remote-first models: which backend leads now ("remote" | "local" | None when
     # the model is off), and why pawn-server is being skipped (breaker reason).
     llm_backend: Optional[str] = None

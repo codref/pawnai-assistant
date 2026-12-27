@@ -20,7 +20,7 @@ import threading
 from typing import Any, Optional
 
 from pawn_assistant.commands.base import SLOT_STR, Command, CommandContext, intent
-from pawn_assistant.commands.text import FastMatch
+from pawn_assistant.commands.text import FastMatch, normalize, strip_fillers
 
 from .client import RecorderClient, RecorderError
 from .local import DEFAULT_BIND, LocalRecorderClient, RecorderHost, api_settings, load_section
@@ -32,6 +32,17 @@ WINDOW_LINGER_S = 6.0
 _NOTE_RE = re.compile(
     r"^(?:aggiungi (?:una )?nota|prendi nota|annota|segna|nota|add (?:a )?note|take (?:a )?note|note)"
     r"(?: che| di| che dice)?[ :]+(?P<text>.+)$"
+)
+# The same on the words as said, so the note keeps its capitals and punctuation.
+_NOTE_RAW_RE = re.compile(
+    r"^\W*(?:(?:(?:hey|ehi|ok)\W+)?pawn\W+)?(?:(?:aggiungi|prendi)\s+(?:una\s+)?nota|annota|segna(?:ti)?|nota|(?:add|take)\s+(?:a\s+)?note|note)\b"
+    r"(?:\s+che(?:\s+dice)?\b|\s+that\b)?[\s:,.\-]+(?P<text>\S.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+# "segna questo momento", "mark this": a note with a time and no words.
+_MARK_RE = re.compile(
+    r"^(?:segna(?:mi)?(?: qui| questo(?: momento| punto)?| il (?:momento|punto))?|metti un segno|momento importante"
+    r"|mark(?: this| here| it)?(?: moment| point)?|bookmark(?: this)?)$"
 )
 # "registra la riunione come standup", "start recording as weekly sync"
 _START_AS_RE = re.compile(
@@ -82,6 +93,10 @@ class RecorderCommand(Command):
     title = "Recorder"
     description = "Session recording: start and stop takes, notes, screenshots."
     cues = ("registra*", "record*")
+    during_take = (
+        "recording.start", "recording.stop", "recording.flush", "recording.note", "recording.mark",
+        "recording.screenshot", "recording.status",
+    )
     order = 80  # after the everyday intents: keeps their prompt neighbourhood unchanged
 
     def __init__(self) -> None:
@@ -177,7 +192,7 @@ class RecorderCommand(Command):
         cur = amb.get("current") if isinstance(amb, dict) else None
         capturing = bool(cur and not cur.get("closed"))
         try:
-            ctx.set_recording(bool(status.get("recording")), capturing)
+            self._report(bool(status.get("recording")), capturing)
         except Exception:  # noqa: BLE001
             logger.exception("listen mode update failed")
         wid = self.widget_id("session")
@@ -197,6 +212,13 @@ class RecorderCommand(Command):
             self._closer.daemon = True
             self._closer.start()
 
+    def _report(self, recording: bool, capturing: bool = False) -> None:
+        """Tell the voice loop. Start and stop call it too: the relay's snapshot
+        comes a moment later, and the reply must not be spoken into the take."""
+        if self.ctx is not None:
+            self.ctx.taking = recording
+            self.ctx.set_recording(recording, capturing)
+
     def on_ui_action(self, widget_id: str, action: str, data: dict[str, Any]) -> None:
         try:
             if action == "stop":
@@ -205,6 +227,8 @@ class RecorderCommand(Command):
                 self.client.flush()
             elif action == "note" and str(data.get("text") or "").strip():
                 self.client.note(str(data["text"]).strip())
+            elif action == "mark":
+                self.client.note(self.mark_text())
             elif action == "screenshot":
                 self.client.screenshot()
             elif action == "close" and self.ctx is not None:
@@ -215,6 +239,17 @@ class RecorderCommand(Command):
                 self.ctx.ui.emit({"type": "recorder", "op": "event", "name": "error", "message": exc.message})
 
     # ------------------------------------------------------------------ matching
+
+    def mark_text(self) -> str:
+        ctx = self.ctx
+        return ctx.t("★ Momento segnato", "★ Marked moment") if ctx is not None else "★"
+
+    def note_match(self, text: str) -> Optional[FastMatch]:
+        """A note phrase in the words as said (the router asks first during a take)."""
+        if _MARK_RE.match(strip_fillers(normalize(text))):
+            return FastMatch("recording.mark", {}, 1.0)
+        m = _NOTE_RAW_RE.match(text or "")
+        return FastMatch("recording.note", {"text": m.group("text").strip()}, 1.0) if m else None
 
     def fast_match(self, norm: str) -> Optional[FastMatch]:
         m = _NOTE_RE.match(norm)
@@ -266,6 +301,7 @@ class RecorderCommand(Command):
             if exc.status == 409:
                 return ctx.t("Sto già registrando.", "I'm already recording.")
             return self._fail(exc, ctx)
+        self._report(True)
         self.mark_active()
         if name:
             label = str(snap.get("session_label") or name)
@@ -316,6 +352,7 @@ class RecorderCommand(Command):
             if exc.status == 409:
                 return ctx.t("Non sto registrando.", "I'm not recording.")
             return self._fail(exc, ctx)
+        self._report(False)
         took = _clock(float(snap.get("elapsed_sec") or 0.0), ctx.lang)
         return ctx.t(f"Registrazione fermata dopo {took}.", f"Recording stopped after {took}.")
 
@@ -352,6 +389,20 @@ class RecorderCommand(Command):
                 return ctx.t("Non sto registrando: niente nota.", "I'm not recording, so no note.")
             return self._fail(exc, ctx)
         return ctx.t("Nota aggiunta.", "Note added.")
+
+    @intent(
+        "recording.mark",
+        "the user wants to mark this moment of the recording",
+        examples=("segna questo momento", "segna il momento", "mark this moment", "bookmark this moment"),
+    )
+    def mark(self, slots: dict[str, Any], ctx: CommandContext) -> str:
+        try:
+            self.client.note(self.mark_text())
+        except RecorderError as exc:
+            if exc.status == 409:
+                return ctx.t("Non sto registrando.", "I'm not recording.")
+            return self._fail(exc, ctx)
+        return ctx.t("Segnato.", "Marked.")
 
     @intent(
         "recording.screenshot",

@@ -177,3 +177,103 @@ def test_session_window_opens_and_lingers_after_stop():
     assert cmd._closer is not None
     cmd._closer.cancel()
     assert [m["op"] for m in sent] == ["open", "update", "update"]
+
+
+# --------------------------------------------------------------------------- during a take
+
+
+class NoteClient:
+    def __init__(self):
+        self.calls = []
+
+    def note(self, text):
+        self.calls.append(("note", text))
+        return {}
+
+    def stop(self):
+        self.calls.append(("stop",))
+        return {"elapsed_sec": 61}
+
+
+def _take_router(llm=None):
+    from pawn_assistant.commands.registry import CommandRegistry
+    from pawn_assistant.commands.router import CommandRouter
+
+    ctx = CommandContext(lang="it")
+    reg = CommandRegistry(config={"pawn": {"server_url": "http://x"}}, entry_points=False)
+    router = CommandRouter(ctx=ctx, registry=reg, llm=llm, chain=["pawn"])
+    recorder = reg.get("recorder")
+    recorder.client = NoteClient()
+    if recorder.relay is not None:
+        recorder.relay.stop()
+    pawn = reg.get("pawn")
+    pawn.ask = lambda *_a: (_ for _ in ()).throw(AssertionError("the meeting reached Pawn"))
+    ctx.taking = True
+    return router, recorder
+
+
+class _NoModel:
+    resident = True
+
+    def parse(self, text):
+        raise AssertionError("the meeting reached the model")
+
+
+def test_every_note_phrase_goes_to_the_recording():
+    router, recorder = _take_router()
+    for text in (
+        "nota: chiamare Marco", "Annota chiamare Marco", "prendi nota chiamare Marco", "segna chiamare Marco",
+        "aggiungi una nota chiamare Marco", "nota chiamare Marco", "Note: chiamare Marco", "take a note chiamare Marco",
+        "hey pawn, nota: chiamare Marco",
+    ):
+        for door in (router.handle, router.handle_take):
+            recorder.client.calls.clear()
+            assert door(text).intent == "recording.note", text
+            assert recorder.client.calls == [("note", "chiamare Marco")], text
+
+
+def test_note_phrases_go_to_pawn_when_no_take_runs():
+    router, recorder = _take_router()
+    router.ctx.taking = False
+    router.registry.get("pawn")._post_drop = lambda body, when, ctx: f"inbox {body}"
+    assert router.handle("nota: chiamare Marco").intent == "note.drop"
+    assert recorder.client.calls == []
+
+
+def test_mark_and_stop_work_and_everything_else_is_refused_without_a_model():
+    router, recorder = _take_router(_NoModel())
+    assert router.handle_take("segna questo momento").intent == "recording.mark"
+    assert router.handle_take("mark this").intent == "recording.mark"
+    assert [c[0] for c in recorder.client.calls] == ["note", "note"]
+    assert router.handle_take("ferma la registrazione").intent == "recording.stop"
+    assert router.ctx.taking is False  # known at once, not with the next snapshot
+    router.ctx.taking = True
+    recorder.client.calls.clear()
+    for text in (
+        "che ore sono", "ricordami di chiamare Anna domani", "metti un timer di 5 minuti", "stop",
+        "secondo me dovremmo spedire venerdì e poi vediamo cosa succede con il cliente la settimana prossima",
+    ):
+        res = router.handle_take(text)
+        assert res.rule == "take-refused" and res.reply == "Non durante una registrazione.", text
+    assert recorder.client.calls == []
+
+
+def test_typed_reminder_still_works_during_a_take():
+    router, _recorder = _take_router()
+    seen = []
+    router.registry.get("pawn")._post_drop = lambda body, when, ctx, **_k: seen.append(body) or "ok"
+    assert router.handle("ricordami di chiamare Anna domani").intent == "note.remind"
+
+
+def test_relay_reports_source_and_delivery():
+    ok = {**snap(recording=True), "source": {"ok": True, "gaps": []}, "state": "recording"}
+    lost = {**snap(recording=True, err="no audio from the source: x"), "source": {"ok": False, "lost_sec": 3.2, "gaps": []}}
+    back = {**snap(recording=True), "source": {"ok": True, "gaps": [{"at_sec": 5, "duration_sec": 4.0}]}}
+    assert names(diff_events(ok, lost)) == ["source_lost"]
+    events = diff_events(lost, back)
+    assert names(events) == ["source_restored"] and events[0]["gap_sec"] == 4.0
+    st = status_of({**back, "delivery": {"takes": 1, "chunks_total": 7, "chunks_waiting": 5, "error": None}}, True)
+    assert st["source"]["gaps_sec"] == 4.0
+    assert st["delivery"] == {"done": 2, "total": 7, "error": None}
+    old = status_of(snap(recording=True), True)  # an older recorder says none of this
+    assert old["source"]["ok"] is True and old["delivery"] is None and old["state"] == "recording"

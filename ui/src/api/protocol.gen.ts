@@ -372,6 +372,7 @@ export interface StatusMessage {
   wake_pause_reason: ("user" | "recording") | null;
   wake_override: boolean | null;
   recording_active: boolean;
+  listen_mode: "live" | "take" | "paused";
   llm_backend: string | null;
   tts_backend: string | null;
   asr_backend: string | null;

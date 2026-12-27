@@ -19,7 +19,7 @@ from pawn_assistant.commands.builtin.recorder.client import RecorderClient, Reco
 from pawn_assistant.commands.builtin.recorder.local import load_section
 from pawn_assistant.configui.assistant import AssistantConfig
 
-ACTIONS = {"start", "stop", "flush", "note", "screenshot"}
+ACTIONS = {"start", "stop", "flush", "note", "mark", "screenshot"}
 COMBINED_ACTIONS = {"create", "recreate", "remove", "persist", "unpersist"}
 AMBIENT_ACTIONS = {"enable", "disable", "cut", "source", "meter"}
 CANDIDATE_ACTIONS = {"promote", "discard", "rename"}
@@ -131,6 +131,10 @@ def install_recorder_routes(app: FastAPI, config: AssistantConfig, loop: Callabl
             if not text:
                 raise HTTPException(status_code=400, detail="text is required")
             return await call(lambda: c.note(text))
+        if action == "mark":
+            plugin = _plugin(loop())
+            mark = plugin.mark_text() if plugin is not None else "★"
+            return await call(lambda: c.note(mark))
         return await call(getattr(c, action))
 
     # ---------------------------------------------------------------- settings helpers
