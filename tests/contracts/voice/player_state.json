@@ -1,0 +1,125 @@
+{
+  "playing": {
+    "rev": 12,
+    "command_seq": 31,
+    "changed_by": "p-4k2j9d1s",
+    "entries": [
+      {
+        "key": "1f2e3d4c",
+        "item_id": "a1b2c3d4e5f6",
+        "title": "So What",
+        "artist": "Miles Davis",
+        "album": "Kind of Blue",
+        "collection": "Kind of Blue",
+        "kind": "audio",
+        "podcast": false,
+        "chapters": [],
+        "seconds": 562.0,
+        "audio": true,
+        "narration_status": "",
+        "resume_s": 0.0,
+        "cover_url": "/v1/media/a1b2c3d4e5f6/cover?exp=1796083200&sig=c0a1b2"
+      },
+      {
+        "key": "2e3d4c5b",
+        "item_id": "b2c3d4e5f6a1",
+        "title": "Freddie Freeloader",
+        "artist": "Miles Davis",
+        "album": "Kind of Blue",
+        "collection": "Kind of Blue",
+        "kind": "audio",
+        "podcast": false,
+        "chapters": [],
+        "seconds": 589.0,
+        "audio": true,
+        "narration_status": "",
+        "resume_s": 0.0,
+        "cover_url": "/v1/media/b2c3d4e5f6a1/cover?exp=1796083200&sig=c0b2c3"
+      },
+      {
+        "key": "3d4c5b6a",
+        "item_id": "e5f6a1b2c3d4",
+        "title": "The kernel, thirty years on",
+        "artist": "Deep Dives Media",
+        "album": "",
+        "collection": "",
+        "kind": "audio",
+        "podcast": true,
+        "chapters": [
+          {
+            "start_s": 0.0,
+            "title": "Intro"
+          },
+          {
+            "start_s": 412.0,
+            "title": "Scheduling"
+          }
+        ],
+        "seconds": 3605.0,
+        "audio": true,
+        "narration_status": "",
+        "resume_s": 1200.0,
+        "cover_url": "/v1/media/e5f6a1b2c3d4/cover?exp=1796083200&sig=c0e5f6"
+      },
+      {
+        "key": "4c5b6a7f",
+        "item_id": "d4e5f6a1b2c3",
+        "title": "Hybrid key exchange",
+        "artist": "",
+        "album": "",
+        "collection": "Kind of Blue",
+        "kind": "article",
+        "podcast": false,
+        "chapters": [],
+        "seconds": null,
+        "audio": false,
+        "narration_status": "",
+        "resume_s": 0.0,
+        "cover_url": ""
+      }
+    ],
+    "index": 1,
+    "current_key": "2e3d4c5b",
+    "position_s": 84.5,
+    "state": "playing",
+    "shuffle": false,
+    "repeat": "off",
+    "holder": {
+      "id": "p-4k2j9d1s",
+      "name": "Chrome · Linux"
+    },
+    "updated_at": "2026-12-27T20:15:04Z"
+  },
+  "empty": {
+    "rev": 0,
+    "command_seq": 0,
+    "changed_by": "",
+    "entries": [],
+    "index": -1,
+    "current_key": "",
+    "position_s": 0.0,
+    "state": "paused",
+    "shuffle": false,
+    "repeat": "off",
+    "holder": null,
+    "updated_at": "2026-12-27T20:00:00Z"
+  },
+  "edit": {
+    "op": "replace",
+    "item_ids": [
+      "a1b2c3d4e5f6",
+      "b2c3d4e5f6a1"
+    ],
+    "index": 1,
+    "position_s": 84.5,
+    "play": true,
+    "claim": true,
+    "rev": 12
+  },
+  "report": {
+    "key": "2e3d4c5b",
+    "position_s": 90.0,
+    "playing": true,
+    "finished": false
+  }
+}

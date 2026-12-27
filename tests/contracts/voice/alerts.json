@@ -1,0 +1,46 @@
+{
+  "now": "2026-12-27T08:00:00Z",
+  "reminders": [
+    {
+      "id": "5b0e6c0a-0000-4000-8000-000000000001",
+      "text": "chiamare Anna",
+      "at": "2026-12-27T09:30:00+00:00",
+      "state": "pending",
+      "guess": false
+    },
+    {
+      "id": "5b0e6c0a-0000-4000-8000-000000000002",
+      "text": "rinnovare il dominio",
+      "at": "2026-12-26T18:00:00+00:00",
+      "state": "fired",
+      "guess": true
+    }
+  ],
+  "calls": [
+    {
+      "id": "ev1",
+      "start_key": "2026-12-27T14:10",
+      "at": "2026-12-27T13:00:00Z",
+      "brief": {
+        "event_id": "ev1",
+        "title": "Product weekly",
+        "start": "2026-12-27T14:10:00+01:00",
+        "end": "2026-12-27T15:00:00+01:00",
+        "minutes": 10,
+        "attendees": [
+          "Ada Lovelace <ada@example.com>",
+          "Bob"
+        ],
+        "topics": [
+          "Q1"
+        ],
+        "commitments": [
+          "Mine: send the draft"
+        ],
+        "prep": "- ask about Q1",
+        "join_url": "https://meet.example/x"
+      }
+    }
+  ],
+  "errors": []
+}
