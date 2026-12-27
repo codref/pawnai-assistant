@@ -6,3 +6,5 @@ core.greeting = greeting
 core.help = help
 note.drop = note.drop
 note.remind = note.remind
+# no such skill on Linux: must not become a reminder
+places.find_car = unknown
