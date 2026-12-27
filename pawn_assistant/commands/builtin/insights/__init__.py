@@ -14,7 +14,7 @@ max_cards_per_min). The pause button is remembered for the next takes.
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 

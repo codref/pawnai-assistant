@@ -360,3 +360,21 @@ def test_microphone_buffer_scales_to_device_rate(tmp_path, monkeypatch):
     assert opened["rate"] == 44100
     assert opened["frames_per_buffer"] == round(CHUNK * 44100 / RATE)
     assert opened["frames_per_buffer"] / opened["rate"] == pytest.approx(CHUNK / RATE)
+
+
+def test_output_devices_come_from_pactl(tmp_path, monkeypatch):
+    """The start form's list of speaker sources."""
+    from pawnai_recorder.core.recording import RecordingEngine
+
+    exe = tmp_path / "pactl"
+    exe.write_text(
+        '#!/bin/sh\n[ "$2" = short ] && printf "1\\tspk\\tmod\\ts16le\\tIDLE\\n" && exit\n'
+        'printf "Sink #1\\n\\tName: spk\\n\\tDescription: Speakers\\n"\n'
+    )
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert RecordingEngine.list_output_devices() == [
+        {"name": "spk", "monitor": "spk.monitor", "description": "Speakers", "state": "IDLE"}
+    ]
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert RecordingEngine.list_output_devices() == []

@@ -26,7 +26,6 @@ from .jobs import (
     AttachmentTracker,
     Note,
     Shot,
-    format_session_offset,
     iso_now,
     new_attachment_id,
     resolve_diarize_mode,

@@ -54,6 +54,7 @@ Examples::
 import atexit
 import datetime
 import os
+import subprocess
 import threading
 import time
 from contextlib import contextmanager, nullcontext
