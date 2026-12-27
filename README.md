@@ -2,7 +2,7 @@
 
 Always-listening wake loop for the PawnAI family: detect a stock wake phrase, beep, capture an utterance with Silero VAD, transcribe with faster-whisper `tiny` (int8), and show a cyberpunk HUD (Vue 3 + Quasar, also as a Linux desktop app with tray).
 
-Point 2 adds local **command words**: the transcript goes through a fast phrase matcher, then (on a miss) a small in-process LLM (Qwen2.5-1.5B, llama.cpp) that outputs grammar-forced intent JSON; Python handlers answer and a local Piper voice speaks. "Parliamo" opens a spoken conversation with the pawn agent on pawn-server (see [pawn-server](#pawn-server) below). Recorder session control comes later — see [`draft/plan.md`](draft/plan.md), [`draft/01-wake-ui.md`](draft/01-wake-ui.md), [`draft/02-commands.md`](draft/02-commands.md).
+Point 2 adds local **command words**: the transcript goes through a fast phrase matcher, then (on a miss) a small in-process LLM (Qwen2.5-1.5B, llama.cpp) that outputs grammar-forced intent JSON; Python handlers answer and a local Piper voice speaks. "Parliamo" opens a spoken conversation with the pawn agent on pawn-server (see [pawn-server](#pawn-server) below). It also records sessions, shows live insights while they run, and briefs you before calls (see [Recorder](#recorder)). Design notes: [`draft/plan.md`](draft/plan.md), [`draft/01-wake-ui.md`](draft/01-wake-ui.md), [`draft/02-commands.md`](draft/02-commands.md).
 
 ## Requirements
 
@@ -58,7 +58,7 @@ pawn-assistant ask --no-speak "metti radio 105"       # plays until Ctrl+C
 pawn-assistant say "Sono le 14 e 35."
 ```
 
-Commands are **plugins** (`pawn_assistant/commands/builtin/`: core, clock, timer, radio, media, pawn, recorder — or any installed package with a `pawn_assistant.commands` entry point). Toggle them live from the HUD (**MODULES** button or `M`); toggles persist in `~/.local/state/pawn-assistant/commands.json`, defaults come from `commands.disabled` in the YAML. Writing a command: [`draft/02-commands.md`](draft/02-commands.md).
+Commands are **plugins** (`pawn_assistant/commands/builtin/`: core, clock, timer, radio, media, pawn, recorder, insights, calls — or any installed package with a `pawn_assistant.commands` entry point). Toggle them live from the HUD (**MODULES** button or `M`); toggles persist in `~/.local/state/pawn-assistant/commands.json`, defaults come from `commands.disabled` in the YAML. Writing a command: [`draft/02-commands.md`](draft/02-commands.md).
 
 ### Library playback
 
@@ -163,7 +163,7 @@ Vue 3 + Quasar app in [`ui/`](ui/), built into `pawn_assistant/static/dist` and 
 - **Telemetry** (`D`): dBFS, gain knob, wake sparkline, VAD, residency, RSS. Only while open does the HUD ask for the full-rate meter.
 - **Windows** over the stage: commands open live windows (timer, radio, pawn chat, keypad, recorder session). Drag by the title bar, resize from the corner, minimize to the tray, `Esc` closes; positions are remembered per window kind. `M` opens MODULES.
 - **Settings** (`S`, `/settings`): every key of this YAML (recorder included), grouped and validated, with a diff before writing. Writes keep comments and layout and leave a `.bak` (*Revert last save*). Fields marked LIVE apply at once; RESTART ones show a *Restart PAWN* button (the process re-executes itself).
-- **Recording**: REC button / chip in the mast, a red segmented ring around the orb (one segment per chunk: amber uploading, cyan uploaded, violet queued, thin magenta failed), the session window (notes, flush, stop) and log lines.
+- **Recording**: REC button / chip in the mast, a red segmented ring around the orb (one segment per chunk: amber uploading, cyan uploaded, violet queued, thin magenta failed), the session window (notes, mark, flush, stop) and log lines. **NO SIGNAL** means the source stopped delivering audio: the recorder reconnects by itself and notes the gap. `R` opens the start form, or the take's controls while one runs; `N` adds a note, `B` marks the moment, `I` shows or hides live insights.
 - `P` pauses the wake word (not even scored while paused).
 - Develop with hot reload: `make run` in one terminal, `make ui-dev` in another, open `http://localhost:5173`.
 
@@ -233,6 +233,25 @@ The recorder (formerly the separate `pawnai-recorder` repo) lives in [`pawnai_re
 - `commands.recorder.mode: remote` follows an external `pawnai-recorder serve` at `url` / `token` instead (its settings then stay in that recorder's own file).
 - The standalone CLI is still installed as `pawnai-recorder` (`record`, `serve`, …); `--extra recorder-tui` adds its TUI and tray. Its docs: [`docs/recorder/`](docs/recorder/).
 
+**During a take** the wake word works for recorder commands only (stop, note, "segna questo momento", screenshot, status, show/hide insights). It needs a clearer "hey pawn" (`listen.take_threshold`), PAWN makes no sound, and anything else you say after it is refused on screen, not passed to Pawn. Change this with `listen.mute_while_recording`.
+
+**Nothing is lost quietly.** Audio is written to disk as it arrives, and uploads and jobs wait in a queue on disk, so Stop returns at once and a network outage or a crash only delays delivery. Details: [`docs/recorder/ARCHITECTURE.md`](docs/recorder/ARCHITECTURE.md).
+
+### Live insights
+
+While a take runs, PAWN transcribes it in 20-30 s pieces and asks pawn-server about once a minute what is being discussed. The **INSIGHTS** window shows the topics and now and then a card: a question to ask, where things stand, or a commitment. It never speaks. **Save** turns a card into a note of the recording, and when the take ends the window becomes a recap you can copy.
+
+- Every card quotes words from the transcript; the server drops those that don't.
+- Pausing it (in the window) is remembered for the next takes; "mostra gli insight" or `I` turns it back on.
+- Ambient recordings are never analysed. It needs a pawn-server with `/v1/pawn/live/insights`, else the window does not appear.
+- Settings: `commands.insights` (`enabled`, `interval_s`, `max_cards_per_min`).
+
+### Call briefings
+
+Ten minutes before each timed event in pawn-server's planner, a card shows the countdown, who is there, what is still open between you and the prep, and PAWN says one sentence (not during a take). **Record** starts a take named after the event, links the two in the planner and gives live insights the prep as context. The start form suggests the event as well.
+
+"Che riunioni ho oggi?" lists them and "preparami per la prossima call" opens the card right away. This needs the laptop [registered](#register-the-laptop); the timing is set on the server (`planner.alerts`, pawnai `docs/PLANNER.md`). When the laptop is away the phone gets the ping.
+
 ## pawn-server
 
 Set `commands.pawn.server_url` and `token`. "Parliamo" opens a conversation over `POST /v1/pawn/voice`; "sblocca le sessioni" opens the keypad for full agent access. The protocol is pawnai's `docs/VOICE_PROTOCOL.md`; its golden transcripts and the shared utterances live in [`tests/contracts/`](tests/contracts) (copied by pawnai's `scripts/sync-contracts.sh` — never edit them here), and `tests/test_contract.py` replays them.
@@ -247,7 +266,7 @@ pawn-assistant device forget                     # revoke + delete device.json
 
 Or register it from the portal (**Assistants → Register → Laptop**) and paste the snippet it shows (`--device-id … --device-token …`). The identity is stored in `~/.local/state/pawn-assistant/device.json` (0600). Once registered, `serve`:
 
-- keeps `GET /v1/devices/{id}/commands/stream` open and runs what the agent sends: **speak** (a spoken alert), **notify** (a HUD window and speech) and **timer_set** (a normal countdown). The agent's `assistant_speak` / `assistant_timer` tools pick the assistant you were last near;
+- keeps `GET /v1/devices/{id}/commands/stream` open and runs what the agent sends: **speak** (a spoken alert), **notify** (a HUD window and speech) **timer_set** (a normal countdown) and **call_brief** (the card before a call). The agent's `assistant_speak` / `assistant_timer` tools pick the assistant you were last near;
 - reports presence (`active` on each wake, `idle` after `commands.device.idle_after_s`, `away` on exit);
 - runs **browse_read / browse_act / browse_run** in your desktop browser when you lend it to Pawn (below).
 
@@ -283,7 +302,3 @@ pawn-assistant wake-train publish -m wakewords/hey_pawn/hey_pawn.v3.onnx --notes
 ```
 
 With `wake.auto_update: true`, `serve` downloads the active model into `~/.local/state/pawn-assistant/wake/` when its checksum changes and uses its suggested threshold. The phone does the same.
-
-## Out of scope (point 2)
-
-- `pawnai-recorder` `/sessions/*`

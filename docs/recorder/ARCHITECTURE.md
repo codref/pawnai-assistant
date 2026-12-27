@@ -1,5 +1,19 @@
 """Documentation for PawnAI Recorder."""
 
+## A take, from source to server
+
+```
+PulseSource (capture.py) → TakeWriter (writer.py) → Outbox (outbox.py) → S3 + PawnQueue
+      parec, watchdog         .parts/ → chunk files      .outbox/, one worker, retries
+                                    └→ taps (level meter, live insights)
+```
+
+- **Capture** reads the source and nothing else. No data for a few seconds, or `parec` ending, is a lost source: the take stays open, capture reconnects with a growing delay, and the gap is recorded (snapshot `source`, and a note in the session).
+- **Writer** puts the open chunk on disk as audio arrives, so a crash loses at most the last moments. `recover()` finishes chunks left in `.parts/` at the next start. A chunk gets its index when it opens.
+- **Outbox** keeps every upload and job on disk until it is done. The job that closes a session goes out last, after its chunks, in index order. It resumes after a restart. Ambient recordings use it too.
+- `RecordingSession` ties them together: `idle → starting → recording → stopping`. Stop returns when the last chunk is on disk; delivery goes on in the background (snapshot `delivery`).
+- `add_tap(fn)` gets each block of a take on the writer thread and must return at once.
+
 ## Ambient recording
 
 `pawnai_recorder/core/ambient.py` (`recorder.ambient` in PAWN's YAML; embedded mode only).
