@@ -176,12 +176,17 @@ article small,
 .iw-foot {
   justify-content: flex-end;
 }
+.iw-ctl .hud-btn {
+  padding-inline: 0.55rem;
+  letter-spacing: 0.08em;
+}
 .iw-summary {
   font-size: 0.82rem;
   line-height: 1.45;
 }
 section h3 {
   font-size: 0.68rem;
+  line-height: 1.3;
   letter-spacing: 0.12em;
   color: var(--kind);
   text-transform: uppercase;

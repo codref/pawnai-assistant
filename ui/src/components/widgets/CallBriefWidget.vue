@@ -56,10 +56,6 @@ function prep() {
         <li v-for="c in d.commitments" :key="c">{{ c }}</li>
       </ul>
     </section>
-    <!-- eslint-disable-next-line vue/no-v-html -- renderMarkdown escapes everything first -->
-    <div v-if="open && d.prep" class="cb-prep" v-html="renderMarkdown(d.prep)" />
-    <p v-else-if="open && d.prep_state === 'writing'" class="cb-dim">Writing the prep. It appears here when it is ready.</p>
-    <p v-else-if="open && d.prep_state === 'failed'" class="cb-warn">No prep for this call. Try again in a moment.</p>
     <p v-if="d.error" class="cb-warn" role="alert">{{ d.error }}</p>
     <div class="cb-ctl">
       <button v-if="d.join_url" type="button" class="hud-btn" @click="join">Join</button>
@@ -67,6 +63,10 @@ function prep() {
       <button type="button" class="hud-btn" :aria-pressed="open" @click="prep">Full prep</button>
       <button type="button" class="hud-btn" @click="api.action('snooze')">Snooze 5 min</button>
     </div>
+    <!-- eslint-disable-next-line vue/no-v-html -- renderMarkdown escapes everything first -->
+    <div v-if="open && d.prep" class="cb-prep" v-html="renderMarkdown(d.prep)" />
+    <p v-else-if="open && d.prep_state === 'writing'" class="cb-dim">Writing the prep. It appears here when it is ready.</p>
+    <p v-else-if="open && d.prep_state === 'failed'" class="cb-warn">No prep for this call. Try again in a moment.</p>
   </div>
 </template>
 
@@ -119,6 +119,7 @@ function prep() {
 .cb h3 {
   color: var(--amber);
   font-size: 0.68rem;
+  line-height: 1.3;
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
@@ -140,11 +141,10 @@ function prep() {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.cb-prep :deep(h1),
-.cb-prep :deep(h2),
-.cb-prep :deep(h3) {
+.cb-prep :deep(:is(h1, h2, h3, h4, h5, h6)) {
   margin: 0.5rem 0 0.2rem;
   font-size: 0.85rem;
+  line-height: 1.3;
   color: var(--cyan);
 }
 .cb-prep :deep(ul),
