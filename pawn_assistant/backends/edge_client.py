@@ -8,6 +8,8 @@ Protocol (pawnai ``docs/EDGE_PROTOCOL.md``):
 * ``POST /v1/pawn/edge/asr`` multipart ``file`` (16 kHz WAV), ``language``, ``prompt``, ``model``,
   ``languages`` (comma list: language ID restricted to these), ``prompts`` (JSON per language)
   → ``{text, ms, model, language?, language_prob?}``
+* ``POST /v1/pawn/live/insights`` ``{text, summary, shown, event_id?, language?}``
+  → ``{summary, topics, cards: [{kind, text, why, quote}], model, ms}``
 * ``POST /v1/pawn/edge/warm`` ``{parts}`` → ``{ok}``
 * ``POST /v1/audio/speech`` (existing, Kokoro) with ``response_format=pcm`` → s16le 24 kHz mono
 * ``GET /v1/pawn/models`` (existing) — catalog ids to pick a model per role
@@ -134,6 +136,13 @@ class EdgeClient:
         out = self._json("POST", "/v1/pawn/edge/intent", payload, self.timeouts.intent_s)
         if not isinstance(out, dict):
             raise EdgeError("bad intent reply")
+        return out
+
+    def insights(self, payload: dict[str, Any]) -> dict:
+        """Topics and cards for the newest transcript of a running recording."""
+        out = self._json("POST", "/v1/pawn/live/insights", payload, self.timeouts.json_s)
+        if not isinstance(out, dict):
+            raise EdgeError("bad insights reply")
         return out
 
     def phrase(self, messages: list[dict[str, str]], *, model: str = "", **sampling: Any) -> Iterator[str]:

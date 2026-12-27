@@ -1,5 +1,5 @@
 // HUD keys: M modules, D telemetry, Esc stops PAWN talking (else closes the top
-// window); main.ts adds the rest (R record, N note, B mark…). Letters are ignored while typing.
+// window); main.ts adds the rest (R record, N note, B mark, I insights…). Letters are ignored while typing.
 import { useListen } from "@/stores/listen";
 import { useHudUi } from "@/stores/ui";
 import { useWindows } from "@/stores/windows";

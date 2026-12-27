@@ -101,6 +101,8 @@ class RecorderHost:
         # checker (edge ASR + LLM) and "is PAWN in a voice turn" probe.
         self.ambient_checker: Any = None
         self.ambient_busy: Any = None
+        # ``fn(int16 samples, rate)`` for every take's audio (live insights).
+        self.audio_taps: list[Any] = []
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -154,6 +156,8 @@ class RecorderHost:
         with self._lock:
             self.session, self.service = session, service
             self._gen_stop = threading.Event()
+        for tap in list(self.audio_taps):  # after publishing the session: see tap()
+            session.add_tap(tap)
         self.bind, token = api_settings(section)
         self._open_listener(token)
         if ambient.s.enabled:
@@ -223,6 +227,13 @@ class RecorderHost:
             logger.exception("recorder audio loop failed")
         finally:
             self._teardown()
+
+    def tap(self, fn: Any) -> None:
+        """Send every take's audio to ``fn``, now and after each reload."""
+        self.audio_taps.append(fn)
+        session = self.session
+        if session is not None:  # already built (adding twice is harmless)
+            session.add_tap(fn)
 
     # ------------------------------------------------------------------ used by the client
 

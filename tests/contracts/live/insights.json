@@ -1,0 +1,28 @@
+{
+  "request": {
+    "text": "allora per il rilascio direi che ci vediamo venerdì mattina, Bob manda la checklist a tutti entro giovedì. sul budget non abbiamo ancora un numero",
+    "summary": "Si parla del rilascio.",
+    "shown": ["Chi scrive le note di rilascio?"],
+    "event_id": "",
+    "language": "it"
+  },
+  "model_reply": "{\"summary\": \"Rilascio venerdì mattina; Bob manda la checklist entro giovedì; budget aperto.\", \"topics\": [\"budget\", \"rilascio\"], \"cards\": [{\"kind\": \"commitment\", \"text\": \"Bob manda la checklist a tutti entro giovedì.\", \"why\": \"Serve prima di venerdì\", \"quote\": \"Bob manda la checklist a tutti entro giovedì\"}, {\"kind\": \"question\", \"text\": \"Quale cifra serve per chiudere il budget?\", \"why\": \"Manca un numero\", \"quote\": \"sul budget non abbiamo ancora un numero\"}]}",
+  "response": {
+    "summary": "Rilascio venerdì mattina; Bob manda la checklist entro giovedì; budget aperto.",
+    "topics": ["budget", "rilascio"],
+    "cards": [
+      {
+        "kind": "commitment",
+        "text": "Bob manda la checklist a tutti entro giovedì.",
+        "why": "Serve prima di venerdì",
+        "quote": "Bob manda la checklist a tutti entro giovedì"
+      },
+      {
+        "kind": "question",
+        "text": "Quale cifra serve per chiudere il budget?",
+        "why": "Manca un numero",
+        "quote": "sul budget non abbiamo ancora un numero"
+      }
+    ]
+  }
+}

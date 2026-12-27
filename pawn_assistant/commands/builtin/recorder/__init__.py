@@ -97,6 +97,7 @@ class RecorderCommand(Command):
         "recording.start", "recording.stop", "recording.flush", "recording.note", "recording.mark",
         "recording.screenshot", "recording.status",
     )
+    _followers: tuple[Any, ...] = ()
     order = 80  # after the everyday intents: keeps their prompt neighbourhood unchanged
 
     def __init__(self) -> None:
@@ -106,6 +107,16 @@ class RecorderCommand(Command):
         self.relay: Optional[RecorderRelay] = None
         self.enabled = True
         self._closer: Optional[threading.Timer] = None
+
+    def follow(self, on_status: Any, tap: Any) -> bool:
+        """Another command follows the takes: ``on_status(status, events)`` on every
+        change and ``tap(int16 samples, rate)`` for the audio. False when the audio
+        is not here (recorder off, or an external one)."""
+        if not self.enabled or self.host is None:
+            return False
+        self._followers += (on_status,)
+        self.host.tap(tap)
+        return True
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -195,6 +206,11 @@ class RecorderCommand(Command):
             self._report(bool(status.get("recording")), capturing)
         except Exception:  # noqa: BLE001
             logger.exception("listen mode update failed")
+        for fn in self._followers:
+            try:
+                fn(status, events)
+            except Exception:  # noqa: BLE001
+                logger.exception("recorder follower failed")
         wid = self.widget_id("session")
         names = {e["name"] for e in events}
         if status.get("recording"):

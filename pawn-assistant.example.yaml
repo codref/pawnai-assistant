@@ -347,6 +347,15 @@ commands:
     # url: http://127.0.0.1:8765
     # token: ""
 
+  insights:
+    # Silent cards on the HUD while a take runs: topics, questions to ask,
+    # commitments; pin one to save it as a note. Needs a pawn-server with
+    # /v1/pawn/live/insights, which also transcribes the audio (backends.asr).
+    # Never runs on ambient recordings. HUD key: I.
+    enabled: true
+    interval_s: 60           # seconds between two looks at what was said
+    max_cards_per_min: 1     # the rest wait their turn
+
 
 # ── Recorder ────────────────────────────────────────────────────────────────
 # Settings of the recorder `serve` hosts (formerly .pawnai-recorder.yml). They

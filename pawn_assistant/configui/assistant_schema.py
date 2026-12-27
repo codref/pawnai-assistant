@@ -259,6 +259,11 @@ SCHEMA = Schema(
             F("url", "str", "http://127.0.0.1:8765", "remote mode: recorder API base URL.", advanced=True),
             F("token", "secret", "", "remote mode: that recorder's api.token, if it sets one.", advanced=True),
         )),
+        Section("commands.insights", "Live insights", group="Recorder", help="During a recording PAWN shows the topics and now and then a question, a confirmation or a commitment. Silent, on the HUD only. Needs a pawn-server with /v1/pawn/live/insights; the audio is transcribed there (backends.asr). Never runs on ambient recordings.", fields=(
+            F("enabled", "bool", True, "Analyse recordings while they run."),
+            F("interval_s", "float", 60.0, "Seconds between two looks at what was said.", min=20, max=600, unit="s"),
+            F("max_cards_per_min", "int", 1, "Most cards shown per minute; the rest wait their turn.", min=1, max=10),
+        )),
         *recorder_sections(),
         # ------------------------------------------------------------------ system
         Section("server", "HUD server", group="System", fields=(

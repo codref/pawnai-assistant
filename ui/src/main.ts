@@ -45,6 +45,8 @@ addShortcut("n", () => useRecorder().recording && useRecorder().openMenu("note")
 addShortcut("b", () => {
   if (useRecorder().recording) recorderApi.act("mark").catch((e) => useLog().push("fault", `recorder: ${errorText(e)}`, [], "⚠"));
 });
+// Live insights: show or hide the window (it only has content while recording).
+addShortcut("i", () => useWidgets().action("insights:main", "toggle"));
 addShortcut("o", () => void useAudioRoute().cycle());
 const widgets = useWidgets();
 setTickerClock(() => widgets.now());

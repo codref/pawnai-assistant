@@ -303,7 +303,8 @@ class RecordingSession:
     def add_tap(self, fn: Callable[[np.ndarray, int], None]) -> None:
         """``fn(int16 samples, rate)`` for the audio of every take, on the writer
         thread: it must return quickly."""
-        self._taps.append(fn)
+        if fn not in self._taps:
+            self._taps.append(fn)
 
     def remove_tap(self, fn: Callable[[np.ndarray, int], None]) -> None:
         if fn in self._taps:
