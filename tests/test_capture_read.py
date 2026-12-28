@@ -3,6 +3,7 @@
 import time
 
 import numpy as np
+import pytest
 
 from pawn_assistant.audio import capture as capture_mod
 from pawn_assistant.audio.capture import AudioCapture
@@ -65,3 +66,42 @@ def test_requested_monitor_device_is_not_skipped(monkeypatch):
     assert capture_mod._candidate_indices("combined_io.monitor")[0] == 1
     assert capture_mod._candidate_indices(1)[0] == 1
     assert 1 not in capture_mod._candidate_indices(None)  # auto-pick still skips monitors
+
+
+def _pulse_hostapi(monkeypatch, devices):
+    """Fake sounddevice with the native PulseAudio host API (no ALSA "pulse")."""
+
+    def query_devices(device=None, kind=None):
+        if device is None:
+            return devices
+        if isinstance(device, int):
+            return devices[device]
+        hits = [d for d in devices if device.lower() in f"{d['name']}, PulseAudio".lower()]
+        if len(hits) != 1:
+            raise ValueError(f"Multiple input devices found for {device!r}")
+        return hits[0]
+
+    monkeypatch.setattr(capture_mod.sd, "query_devices", query_devices)
+    rescans = []
+    monkeypatch.setattr(capture_mod, "_rescan_devices", lambda: rescans.append(1))
+    return rescans
+
+
+def test_route_mic_opens_by_exact_name_on_pulseaudio_hostapi(monkeypatch):
+    mic = "alsa_input.usb-QTIL_Jabra_Speak2_55_MS-00.mono-fallback"
+    devices = [
+        {"name": "Default Source", "max_input_channels": 32, "default_samplerate": 44100.0},
+        {"name": mic, "max_input_channels": 1, "default_samplerate": 16000.0},
+        {"name": mic + ".x", "max_input_channels": 1, "default_samplerate": 16000.0},
+    ]
+    rescans = _pulse_hostapi(monkeypatch, devices)
+    assert capture_mod.pulse_source_device(mic) == mic and rescans == []
+    info = capture_mod.resolve_device(mic)  # substring of another name: exact wins
+    assert info.index == 1 and info.name == mic
+
+
+def test_route_mic_missing_rescans_then_errors(monkeypatch):
+    rescans = _pulse_hostapi(monkeypatch, [{"name": "Default Source", "max_input_channels": 32}])
+    with pytest.raises(RuntimeError, match="not visible"):
+        capture_mod.pulse_source_device("alsa_input.gone")
+    assert rescans == [1]

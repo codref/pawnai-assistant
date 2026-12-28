@@ -31,7 +31,7 @@ from pawn_assistant.commands.phrasing import (
     PhraseStats,
     ReplyPhraser,
 )
-from pawn_assistant.audio.capture import AudioCapture, resample_mono
+from pawn_assistant.audio.capture import AudioCapture, pulse_source_device, resample_mono
 from pawn_assistant.audio.gain import InputGain
 from pawn_assistant.audio.debug_dump import DebugAudioDump
 from pawn_assistant.config import Settings
@@ -426,13 +426,20 @@ class WakeLoop:
             logger.warning("echo cancellation unavailable: %s", exc)
             self._emit_event({"type": "event", "name": "aec", "active": False, "message": str(exc)})
             return
+        try:
+            device = pulse_source_device(aec.cfg.source_name)
+            capture = AudioCapture(
+                sample_rate=self.settings.sample_rate,
+                frame_samples=self.settings.frame_samples,
+                device=device,
+            )
+        except Exception as exc:  # noqa: BLE001
+            aec.stop()
+            logger.warning("echo cancellation unavailable: %s", exc)
+            self._emit_event({"type": "event", "name": "aec", "active": False, "message": str(exc)})
+            return
         self.aec = aec
-        # PULSE_SOURCE now names the echo-cancel source: capture via "pulse".
-        self.capture = AudioCapture(
-            sample_rate=self.settings.sample_rate,
-            frame_samples=self.settings.frame_samples,
-            device="pulse",
-        )
+        self.capture = capture
         self.gain = InputGain(self.capture, control=self.settings.gain_control)
         logger.info("AEC active: capture=%s playback=%s", aec.cfg.source_name, aec.cfg.sink_name)
         self._emit_event({"type": "event", "name": "aec", "active": True, "message": aec.cfg.source_name})
@@ -498,14 +505,13 @@ class WakeLoop:
             os.environ.pop("PULSE_SOURCE", None)
 
     def _apply_audio_route(self, route_id: str, *, live: bool, persist: bool = True) -> None:
-        """Point capture + playback at ``route_id`` (audio thread, or before start)."""
+        """Point capture + playback at ``route_id`` (audio thread, or before start).
+
+        A mic that cannot be opened is reported (``error``) instead of raised: on
+        the audio thread an escaped error would silently end wake-word listening."""
         route = find_route(self._routes, route_id) if route_id != ROUTE_AUTO else None
         if route is None:
             route_id = ROUTE_AUTO
-        logger.info(
-            "audio route -> %s (mic=%s speaker=%s)",
-            route_id, route.source if route else "default", route.sink if route else "default",
-        )
         if live:
             self.capture.stop()
         if self.aec is not None:
@@ -514,6 +520,19 @@ class WakeLoop:
             self.aec.stop()
             self.aec.cfg.keep_loaded = keep
             self.aec = None
+        error = ""
+        device = self.settings.device
+        if route is not None:
+            try:
+                device = pulse_source_device(route.source)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("audio route %s unusable (%s) — staying on auto", route_id, exc)
+                error = f"{route.label}: {exc}"
+                route, route_id, persist = None, ROUTE_AUTO, False
+        logger.info(
+            "audio route -> %s (mic=%s speaker=%s)",
+            route_id, route.source if route else "default", route.sink if route else "default",
+        )
         if route is not None:
             self.aec_cfg.source_master, self.aec_cfg.sink_master = route.source, route.sink
             self._set_pulse_source(route.source)
@@ -522,28 +541,30 @@ class WakeLoop:
             self.aec_cfg.source_master, self.aec_cfg.sink_master = self._aec_masters
             self._set_pulse_source(self._env_pulse_source)
             routing.set_output_sink(None)
-        self.capture = AudioCapture(
-            sample_rate=self.settings.sample_rate,
-            frame_samples=self.settings.frame_samples,
-            device="pulse" if route is not None else self.settings.device,
-        )
-        self.gain = InputGain(self.capture, control=self.settings.gain_control)
-        if live:
-            self._start_aec()  # rebuilds capture on the echo-cancel source when on
         self._audio_route = route_id
-        self._route_error = ""
-        if live:
-            try:
+        self._route_error = error
+        try:
+            self.capture = AudioCapture(
+                sample_rate=self.settings.sample_rate,
+                frame_samples=self.settings.frame_samples,
+                device=device,
+            )
+            self.gain = InputGain(self.capture, control=self.settings.gain_control)
+            if live:
+                self._start_aec()  # rebuilds capture on the echo-cancel source when on
                 self.capture.start()
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("capture on route %s failed: %s", route_id, exc)
-                self._route_error = str(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("capture on route %s failed: %s", route_id, exc)
+            self._route_error = str(exc)
+            if live:
                 self._set_state(State.FAULT)
                 self._emit_event({"type": "event", "name": "fault", "message": str(exc)})
-            else:
+        else:
+            if live:
                 if self._state == State.FAULT:
                     self._set_state(State.IDLE)
                 self._apply_startup_gain()
+        if live:
             self.wake.reset()
             self._last_frame_at = time.monotonic()
             self._next_status = 0.0
@@ -969,7 +990,10 @@ class WakeLoop:
     def _run(self) -> None:
         frame_ms = self.settings.frame_ms
         while not self._stop.is_set():
-            self._maybe_apply_route()
+            try:
+                self._maybe_apply_route()
+            except Exception:  # noqa: BLE001
+                logger.exception("audio route switch failed")
             frame = self.capture.read(timeout=0.5)
             if frame is None:
                 if (

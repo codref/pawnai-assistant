@@ -2,7 +2,7 @@
 
 A route pairs one real sink with one real mic source of the *same card*: a USB
 headset, a USB speakerphone, the laptop's built-in codec. Picking one steers
-only PAWN (its capture via ``PULSE_SOURCE``, its playback via
+only PAWN (its capture opens the route's mic source by name, its playback via
 :mod:`pawn_assistant.audio.routing`); the desktop defaults stay untouched.
 
 Monitors, null-sinks (e.g. the recorder's ``combined_io``) and PAWN's own
@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from pawn_assistant.audio.aec import AECUnavailable, _pactl
@@ -24,6 +25,8 @@ AUTO = "auto"
 _SPEAKERPHONE = re.compile(r"speak(?!er)|conference|speakerphone|(?<!head)phone\b|puck", re.I)
 _HEADSET = re.compile(r"headset|headphone|\bhs\b|earbud|buds|evolve|engage|h\d{3}", re.I)
 _DESC_NOISE = re.compile(r"(\s+(analog|digital|stereo|mono|fallback|surround[\w.]*|multichannel))+\s*$", re.I)
+_INTERNAL_MIC = re.compile(r"dmic|digital mic|internal|built-?in", re.I)
+PCM_ID_KEY = "pawn.alsa.pcm_id"
 
 
 @dataclass
@@ -124,6 +127,29 @@ def _rank(node: dict) -> tuple:
     return ("fallback" in name, "hdmi" in name.lower() or "hdmi" in port.lower(), name)
 
 
+def _active_port(node: dict) -> dict:
+    active = node.get("active_port")
+    for port in node.get("ports") or []:
+        if isinstance(port, dict) and port.get("name") == active:
+            return port
+    return {}
+
+
+def _source_rank(node: dict) -> tuple:
+    """Mic pick on a card with several: a plugged-in, internal one first.
+
+    A laptop codec exposes the headset jack (silent when nothing is plugged) next
+    to the built-in mic array; under the Pro Audio profile only the ALSA PCM id
+    ("HDA Analog" vs "DMIC Raw") tells them apart."""
+    port = _active_port(node)
+    text = " ".join(
+        str(x or "")
+        for x in (_props(node).get(PCM_ID_KEY), node.get("active_port"), port.get("description"))
+    )
+    unplugged = port.get("availability") == "not available"
+    return (unplugged, not _INTERNAL_MIC.search(text), *_rank(node))
+
+
 def guess_routes(
     sinks: list[dict], sources: list[dict], exclude: Iterable[str] = ()
 ) -> list[AudioRoute]:
@@ -140,7 +166,7 @@ def guess_routes(
         if not pair["sink"] or not pair["source"]:
             continue
         sink = sorted(pair["sink"], key=_rank)[0]
-        source = sorted(pair["source"], key=_rank)[0]
+        source = sorted(pair["source"], key=_source_rank)[0]
         kind = _guess_kind(sink, source)
         routes.append(
             AudioRoute(
@@ -167,7 +193,24 @@ def list_routes(exclude: Iterable[str] = ()) -> list[AudioRoute]:
         sources = json.loads(_pactl("-f", "json", "list", "sources") or "[]")
     except json.JSONDecodeError as exc:
         raise AECUnavailable(f"pactl JSON output unreadable: {exc}") from exc
+    annotate_pcm_ids(sources)
     return guess_routes(sinks, sources, exclude)
+
+
+def annotate_pcm_ids(sources: list[dict], proc: Path = Path("/proc/asound")) -> None:
+    """Add each ALSA source's PCM id (e.g. "DMIC Raw") as ``PCM_ID_KEY``."""
+    for node in sources or []:
+        p = _props(node) if isinstance(node, dict) else {}
+        card, dev = p.get("alsa.card"), p.get("alsa.device")
+        if card is None or dev is None or PCM_ID_KEY in p:
+            continue
+        try:
+            info = (proc / f"card{card}" / f"pcm{dev}c" / "info").read_text()
+        except OSError:
+            continue
+        m = re.search(r"^id:\s*(.*)$", info, re.M)
+        if m:
+            p[PCM_ID_KEY] = m.group(1).strip()
 
 
 def find_route(routes: list[AudioRoute], route_id: str) -> Optional[AudioRoute]:

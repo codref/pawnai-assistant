@@ -72,6 +72,31 @@ def test_unknown_usb_card_with_mono_mic_counts_as_headset():
     assert guess_routes(sinks, sources)[0].kind == "headset"
 
 
+def test_builtin_route_picks_the_dmic_not_the_empty_headset_jack(tmp_path):
+    # SOF laptop, Pro Audio profile: hw:0,0 is the headset jack, hw:0,6 the mic array.
+    card = "pci-0000_00_1f.3-platform-skl_hda_dsp_generic"
+    sinks = [_node(f"alsa_output.{card}.pro-output-0", "HD Audio Pro", card, bus="pci")]
+    sources = [
+        _node(f"alsa_input.{card}.pro-input-{d}", f"HD Audio Pro {d}", card, bus="pci", **{"alsa.device": str(d)})
+        for d in (0, 6)
+    ]
+    for d, pcm in ((0, "HDA Analog (*)"), (6, "DMIC Raw (*)")):
+        (tmp_path / "card3" / f"pcm{d}c").mkdir(parents=True)
+        (tmp_path / "card3" / f"pcm{d}c" / "info").write_text(f"card: 3\ndevice: {d}\nid: {pcm}\nname: \n")
+    routes_mod.annotate_pcm_ids(sources, proc=tmp_path)
+    assert guess_routes(sinks, sources)[0].source.endswith("pro-input-6")
+
+
+def test_unplugged_mic_port_loses_to_a_plugged_one():
+    card = "pci-0000_00_1f.3"
+    sinks = [_node(f"alsa_output.{card}.analog-stereo", "Built-in Audio Analog Stereo", card, bus="pci")]
+    jack = _node(f"alsa_input.{card}.a-headset", "Headset Mic", card, bus="pci")
+    jack.update(active_port="[In] Mic2", ports=[{"name": "[In] Mic2", "availability": "not available"}])
+    mic = _node(f"alsa_input.{card}.b-mic", "Mic", card, bus="pci")
+    mic.update(active_port="[In] Mic1", ports=[{"name": "[In] Mic1", "description": "Microphone", "availability": "available"}])
+    assert guess_routes(sinks, [jack, mic])[0].source.endswith("b-mic")
+
+
 def test_card_without_mic_and_own_aec_nodes_are_skipped():
     sinks, sources = _office()
     sinks.append(_node("alsa_output.usb-Some_DAC-00.analog-stereo", "Some DAC Analog Stereo", "usb-Some_DAC-00"))
@@ -130,6 +155,7 @@ def loop(monkeypatch):
     monkeypatch.setattr(loop_mod, "list_routes", lambda exclude=(): guess_routes(sinks, sources, exclude))
     monkeypatch.setattr(loop_mod, "AudioCapture", _Capture)
     monkeypatch.setattr(loop_mod, "InputGain", _Gain)
+    monkeypatch.setattr(loop_mod, "pulse_source_device", lambda source: source)
     monkeypatch.delenv("PULSE_SOURCE", raising=False)
     _Capture.instances = []
     wl = WakeLoop.__new__(WakeLoop)
@@ -158,7 +184,7 @@ def test_switch_moves_only_pawn_and_persists(loop):
     assert loop.set_audio_route(JABRA) is True
     assert os.environ["PULSE_SOURCE"].startswith("alsa_input.usb-QTIL_Jabra")
     assert routing.output_sink().startswith("alsa_output.usb-QTIL_Jabra")
-    assert loop.capture.device == "pulse"
+    assert loop.capture.device == os.environ["PULSE_SOURCE"]  # the Jabra mic, by name
     assert loop.commands.data["audio_route"] == JABRA
     state = loop.events[-1]
     assert state["type"] == "audio_route" and state["current"] == JABRA and len(state["routes"]) == 2
@@ -186,6 +212,22 @@ def test_live_request_waits_for_idle_then_reopens_capture(loop):
     loop._maybe_apply_route()
     assert old.stopped == 1 and loop.capture is not old and loop.capture.started == 1
     assert loop._route_request is None and loop.events[-1]["current"] == JABRA
+
+
+def test_unopenable_route_mic_keeps_listening_on_auto(loop, monkeypatch):
+    def missing(source):
+        raise RuntimeError(f"input {source!r} is not visible to PortAudio")
+
+    monkeypatch.setattr(loop_mod, "pulse_source_device", missing)
+    loop._thread = SimpleNamespace(is_alive=lambda: True)
+    loop._apply_startup_gain = lambda: None
+    old = loop.capture
+    assert loop.set_audio_route(JABRA) is True
+    loop._maybe_apply_route()  # must not raise on the audio thread
+    assert loop.capture is not old and loop.capture.device is None and loop.capture.started == 1
+    state = loop.events[-1]
+    assert state["current"] == "auto" and "not visible" in state["error"]
+    assert "audio_route" not in loop.commands.data and routing.output_sink() is None
 
 
 def test_saved_route_restored_at_start_when_plugged(loop):

@@ -80,7 +80,19 @@ def _default_input_index() -> Optional[int]:
     return None if idx < 0 else idx
 
 
+def _exact_input_index(name: str) -> Optional[int]:
+    for i, dev in enumerate(sd.query_devices()):
+        if str(dev["name"]) == name and int(dev["max_input_channels"]) > 0:
+            return i
+    return None
+
+
 def _index_for_name(name: str) -> Optional[int]:
+    # Exact first: sounddevice substring-matches "name, hostapi", so "pulse" hits
+    # every device of the PulseAudio host API and raises as ambiguous.
+    idx = _exact_input_index(name)
+    if idx is not None:
+        return idx
     try:
         info = sd.query_devices(name, "input")
     except Exception:
@@ -152,25 +164,41 @@ def _ensure_combined_bus(device: str) -> None:
         logger.warning("could not create %s: %s", pulse_combined.SINK, exc.message)
         return
     logger.info("audio: %s", "; ".join(result.get("steps", [])))
-    # PortAudio snapshots the device list at init; rescan so the new monitor shows up.
+    _rescan_devices()
+
+
+def _rescan_devices() -> None:
+    """PortAudio snapshots the device list at init; rescan to see nodes added since.
+
+    Closes every open stream: call only while capture is stopped."""
     sd._terminate()
     sd._initialize()
+
+
+def pulse_source_device(source: str) -> str:
+    """Capture device for the PulseAudio/PipeWire source named ``source``.
+
+    PortAudio's PulseAudio host API lists each source by name but connects once at
+    init, so a later ``PULSE_SOURCE`` is ignored: open the source by name. ALSA-only
+    builds fall back to the ``pulse`` plugin device, which reads ``PULSE_SOURCE`` at
+    open time. Raises ``RuntimeError`` when neither is available.
+    """
+    if _exact_input_index(source) is not None:
+        return source
+    if _exact_input_index("pulse") is not None:
+        return "pulse"
+    _rescan_devices()  # e.g. plugged in, or the echo-cancel source loaded, after init
+    if _exact_input_index(source) is not None:
+        return source
+    raise RuntimeError(f"input {source!r} is not visible to PortAudio")
 
 
 def resolve_device(device: Optional[int | str]) -> DeviceInfo:
     if device is not None:
         if isinstance(device, str):
             _ensure_combined_bus(device)
-        info = sd.query_devices(device, "input")
-        if isinstance(device, int):
-            idx: Optional[int] = device
-        else:
-            idx = _index_for_name(str(device))
-            if idx is None:
-                for i, dev in enumerate(sd.query_devices()):
-                    if str(dev["name"]) == str(device) and int(dev["max_input_channels"]) > 0:
-                        idx = i
-                        break
+        idx: Optional[int] = device if isinstance(device, int) else _index_for_name(str(device))
+        info = sd.query_devices(idx if idx is not None else device, "input")
         return DeviceInfo(
             index=idx,
             name=str(info["name"]),
