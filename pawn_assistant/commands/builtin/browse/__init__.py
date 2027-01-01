@@ -961,6 +961,10 @@ class BrowseCommand(Command):
         allow = self.allow_hosts
         for h in hosts:
             host = norm_host(h)
+            if host.endswith(".onion"):
+                # Pawn opens these in its own Tor browser. Asking this
+                # desktop's DNS for one would only tell others about it.
+                raise _deny(f"{host} is an onion site: this browser has no Tor, use Pawn's Tor browser (--device tor)")
             if deny and host_matches(host, deny):
                 raise _deny(f"{host} is on this desktop's deny list")
             if allow and not host_matches(host, allow):

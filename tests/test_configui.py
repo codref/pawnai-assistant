@@ -229,3 +229,19 @@ def test_api_round_trip(cfg_file):
             "/api/settings/assistant", json={"changes": {"hud.meter_hz": 5}}, headers={"origin": "https://evil.example"}
         )
         assert foreign.status_code == 403
+
+
+def test_onion_links_go_to_the_portal(cfg_file):
+    settings = load_settings(cfg_file)
+    app = create_app(settings, wake_loop=_FakeLoop())
+    with TestClient(app) as client:
+        settings.commands["pawn"] = {}
+        assert client.get("/tor", params={"url": "http://abc.onion/"}, follow_redirects=False).status_code == 503
+        settings.commands["pawn"] = {"server_url": "https://pawn.lan/"}
+        res = client.get("/tor", params={"url": "http://abc.onion/a?x=1&y=#2"}, follow_redirects=False)
+        assert res.status_code == 307
+        assert res.headers["location"] == (
+            "https://pawn.lan/portal/#/browser?profile=tor&url=http%3A%2F%2Fabc.onion%2Fa%3Fx%3D1%26y%3D%232"
+        )
+        for bad in ("https://e.example/", "javascript:alert(1)//x.onion", "https://e.example/x.onion", ""):
+            assert client.get("/tor", params={"url": bad}, follow_redirects=False).status_code == 400

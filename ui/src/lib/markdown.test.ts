@@ -29,4 +29,10 @@ describe("renderMarkdown", () => {
     expect(renderMarkdown("[x](javascript:alert(1)) [[note|Nota]]")).toBe("<p>[x](javascript:alert(1)) Nota</p>");
     expect(renderMarkdown("[doc](https://e.x/a)")).toContain('href="https://e.x/a"');
   });
+
+  it("sends onion links to the portal's Tor browser", () => {
+    const html = renderMarkdown("[site](http://abc.onion/a?x=1&y=2) [web](https://e.x/b.onion)");
+    expect(html).toContain('/tor?url=http%3A%2F%2Fabc.onion%2Fa%3Fx%3D1%26y%3D2"');
+    expect(html).toContain('href="https://e.x/b.onion"');
+  });
 });

@@ -538,6 +538,14 @@ def test_open_requires_allowed_origins(rig: Rig) -> None:
     assert rig.cli.calls == []
 
 
+def test_onion_sites_are_refused(rig: Rig) -> None:
+    args = {"op": "open", "url": "http://abc.onion/", "allowed_origins": ["abc.onion"]}
+    status, result, message = rig.send("browse_read", args)
+    assert (status, result["code"]) == ("denied", "user_denied")
+    assert "Tor" in str(message)
+    assert rig.cli.calls == []
+
+
 def test_goto_stays_inside_the_tab_allowlist(rig: Rig) -> None:
     tab = _open_act(rig)
     status, result, _ = rig.send("browse_act", {"op": "goto", "tab": tab, "url": "https://evil.example/"})

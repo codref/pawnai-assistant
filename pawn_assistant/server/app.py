@@ -9,9 +9,10 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from pawn_assistant.config import Settings
@@ -214,6 +215,21 @@ def create_app(
         if target is None:
             raise HTTPException(status_code=404)
         return FileResponse(target, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/tor")
+    async def open_in_tor(url: str = "") -> RedirectResponse:
+        """An onion link in an answer: open it in the portal's Tor browser.
+
+        The address goes after ``#``, so it is not sent to pawn-server here.
+        """
+        server = str((settings.commands.get("pawn") or {}).get("server_url") or "").rstrip("/")
+        host = (urlsplit(url).hostname or "") if url.startswith(("http://", "https://")) else ""
+        if not host.endswith(".onion"):
+            raise HTTPException(status_code=400, detail="not an onion address")
+        if not server:
+            raise HTTPException(status_code=503, detail="no pawn-server configured")
+        target = f"{server}/portal/#/browser?{urlencode({'profile': 'tor', 'url': url}, quote_via=quote)}"
+        return RedirectResponse(target, headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.mount(

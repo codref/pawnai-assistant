@@ -6,6 +6,14 @@
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** An onion site opens only in Pawn's Tor browser: the assistant's `/tor` route
+ * sends you to it in the portal. *url* is already HTML-escaped. */
+function linkHref(url: string): string {
+  if (!/^https?:\/\/(?:[^/?#]*@)?[^/?#:@]+\.onion\.?(?:[:/?#]|$)/i.test(url)) return url;
+  const here = typeof window === "undefined" ? "" : window.location.origin;
+  return `${here}/tor?url=${encodeURIComponent(url.replace(/&amp;/g, "&"))}`;
+}
+
 function inline(raw: string): string {
   const codes: string[] = [];
   let s = escapeHtml(raw).replace(/`([^`]+)`/g, (_m, c: string) => {
@@ -14,7 +22,10 @@ function inline(raw: string): string {
   });
   s = s
     .replace(/\[\[(?:[^\]|]+\|)?([^\]]+)\]\]/g, "$1")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(
+      /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+      (_m, text: string, url: string) => `<a href="${linkHref(url)}" target="_blank" rel="noopener noreferrer">${text}</a>`,
+    )
     .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "<strong>$2</strong>")
     .replace(/(\*|_)(?=\S)(.+?)(?<=\S)\1/g, "<em>$2</em>")
     .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "<del>$1</del>");
